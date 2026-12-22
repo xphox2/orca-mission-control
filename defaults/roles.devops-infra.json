@@ -1,0 +1,43 @@
+{
+  "departments": [
+    {
+      "id": "command",
+      "name": "Incident Command",
+      "roles": [
+        {"id": "ops-lead", "name": "Ops Commander", "lead": true, "runsOn": "Lead Agent", "duty": "Owns change windows, architecture sign-off, rollback plans, and approvals"},
+        {"id": "ops-pm", "name": "Change Coordinator", "runsOn": "Worker Agent", "duty": "Tracks runbooks, rollout batches, maintenance windows, and postmortems"}
+      ]
+    },
+    {
+      "id": "infrastructure",
+      "name": "Infrastructure Bay",
+      "roles": [
+        {"id": "infra-lead", "name": "Infrastructure Lead", "lead": true, "runsOn": "Lead Agent", "duty": "Cloud topology, IaC module design, and state safety"},
+        {"id": "infra-iac", "name": "Terraform & IaC", "runsOn": "Worker Agent", "duty": "Declarative infrastructure plans, drift checks, and module updates"},
+        {"id": "infra-net", "name": "Networking & Edge", "runsOn": "Worker Agent", "duty": "VPCs, firewalls, TLS, DNS, tunnels, and ingress routing"},
+        {"id": "infra-k8s", "name": "Containers & Clusters", "runsOn": "Lead, cluster lock", "duty": "Orchestration manifests, node pools, upgrades, and rollouts"},
+        {"id": "infra-ci", "name": "CI/CD & Runners", "runsOn": "Worker Agent", "duty": "Build runners, artifact registries, and deployment automation"}
+      ]
+    },
+    {
+      "id": "sre",
+      "name": "SRE & Reliability",
+      "roles": [
+        {"id": "sre-lead", "name": "SRE Lead", "lead": true, "runsOn": "QA Agent", "duty": "SLOs, dry-run validation, canary verification, and rollback readiness"},
+        {"id": "sre-obs", "name": "Observability & Alerts", "runsOn": "Worker Agent", "duty": "Metrics, logs, traces, dashboards, and alert rules"},
+        {"id": "sre-chaos", "name": "Failover & Load", "runsOn": "QA Agent, cmd lock", "duty": "Backup restores, failover drills, and load/soak testing"},
+        {"id": "sre-pr", "name": "Change Reviewers", "runsOn": "Review Agents", "duty": "Reviews terraform plans, blast radius, and rollback paths"}
+      ]
+    },
+    {
+      "id": "security",
+      "name": "Security & Audit",
+      "roles": [
+        {"id": "sec-lead", "name": "Security Lead", "lead": true, "runsOn": "Lead Agent", "duty": "Threat modeling, least-privilege design, and release security sign-off"},
+        {"id": "sec-iam", "name": "IAM & Secrets", "runsOn": "Worker Agent", "duty": "Policies, key rotation, secret scanning, and access boundaries"},
+        {"id": "sec-audit", "name": "Hardening & Audit", "runsOn": "Second Reviewer", "duty": "CIS benchmarks, container/host hardening, and exposure audits"},
+        {"id": "sec-supply", "name": "Supply Chain", "runsOn": "Worker Agent", "duty": "Dependency pinning, SBOMs, image signing, and CVE triage"}
+      ]
+    }
+  ]
+}

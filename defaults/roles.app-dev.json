@@ -1,0 +1,44 @@
+{
+  "departments": [
+    {
+      "id": "product",
+      "name": "Product HQ",
+      "roles": [
+        {"id": "prod-lead", "name": "Product & Tech Lead", "lead": true, "runsOn": "Lead Agent", "duty": "Owns architecture, specs, API contracts, and final PR sign-off"},
+        {"id": "pm", "name": "Delivery Manager", "runsOn": "Worker Agent", "duty": "Tracks milestones, batch sequencing, dependencies, and release notes"}
+      ]
+    },
+    {
+      "id": "backend",
+      "name": "Platform & API",
+      "roles": [
+        {"id": "be-lead", "name": "Backend Lead", "lead": true, "runsOn": "Lead Agent", "duty": "Service boundaries, data models, migrations, and security posture"},
+        {"id": "be-api", "name": "API & Services", "runsOn": "Worker Agent", "duty": "Endpoints, business logic, webhooks, and background workers"},
+        {"id": "be-data", "name": "Data & Persistence", "runsOn": "Worker Agent", "duty": "Schemas, queries, indexes, caching, and migrations"},
+        {"id": "be-auth", "name": "Auth & Integrations", "runsOn": "Worker Agent", "duty": "Authentication, billing, third-party connectors, and permissions"},
+        {"id": "be-tools", "name": "CLI & Tooling", "runsOn": "Worker Agent", "duty": "Build pipeline, codegen, developer scripts, and SDKs"}
+      ]
+    },
+    {
+      "id": "qa",
+      "name": "QA & Release",
+      "roles": [
+        {"id": "qa-lead", "name": "QA Lead", "lead": true, "runsOn": "QA Agent", "duty": "Review-and-fix loop, acceptance verification, and bug triage"},
+        {"id": "qa-build", "name": "Build & Test Runner", "runsOn": "QA Agent", "duty": "Unit/integration suites, linters, typechecks, and CI checks"},
+        {"id": "qa-e2e", "name": "E2E & Browser QA", "runsOn": "QA Agent, stage lock", "duty": "Playwright/browser flows, visual checks, and staging smoke tests"},
+        {"id": "qa-pr", "name": "PR Reviewers", "runsOn": "Review Agents", "duty": "Standing code and security review of every pull request"},
+        {"id": "qa-perf", "name": "Perf & Accessibility", "runsOn": "Second Reviewer", "duty": "Core Web Vitals, bundle budgets, and a11y audits"}
+      ]
+    },
+    {
+      "id": "frontend",
+      "name": "Design & UX Studio",
+      "roles": [
+        {"id": "fe-lead", "name": "Frontend Lead", "lead": true, "runsOn": "Lead Agent", "duty": "Component architecture, state management, and UX consistency"},
+        {"id": "fe-ui", "name": "UI Engineering", "runsOn": "Worker Agent", "duty": "Pages, interactive views, forms, and responsive layouts"},
+        {"id": "fe-design", "name": "Design System", "runsOn": "Worker Agent", "duty": "Tokens, typography, icons, dark/light themes, and primitives"},
+        {"id": "fe-review", "name": "Visual Reviewer", "runsOn": "Visual Reviewer", "duty": "Reviews screenshots and live previews across desktop and mobile"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "departments": [
+    {
+      "id": "command",
+      "name": "Ops Command",
+      "roles": [
+        {"id": "re-lead", "name": "Lead Analyst", "lead": true, "runsOn": "Lead Agent", "duty": "Owns scope, legal authorization boundaries, hypothesis ledger, and final technical sign-off"},
+        {"id": "re-pm", "name": "Investigation Coordinator", "runsOn": "Worker Agent", "duty": "Tracks unknowns, evidence bundles, obligation ledger, and sequencing"}
+      ]
+    },
+    {
+      "id": "static",
+      "name": "Static Analysis",
+      "roles": [
+        {"id": "re-static-lead", "name": "Static Analysis Lead", "lead": true, "runsOn": "Lead Agent", "duty": "Binary architecture, call graph strategy, symbol recovery, and triage"},
+        {"id": "re-binary", "name": "Binary & Disassembly", "runsOn": "Worker Agent", "duty": "ELF/PE/Mach-O layout, xrefs, control-flow and struct recovery"},
+        {"id": "re-decomp", "name": "Decompilation & Types", "runsOn": "Worker Agent", "duty": "Pseudocode annotation, type reconstruction, and ABI contracts"},
+        {"id": "re-protocol", "name": "Protocol & Formats", "runsOn": "Worker Agent", "duty": "Packet captures, serialization formats, IPC and API endpoints"},
+        {"id": "re-firmware", "name": "Firmware & Embedded", "runsOn": "Worker Agent", "duty": "Firmware extraction, memory maps, devicetrees and boot stages"},
+        {"id": "re-managed", "name": "Managed & Web Bundles", "runsOn": "Worker Agent", "duty": "Electron/JS bundles, WASM, .NET/IL2CPP, Android DEX/APK"}
+      ]
+    },
+    {
+      "id": "dynamic",
+      "name": "Dynamic & Runtime",
+      "roles": [
+        {"id": "re-dyn-lead", "name": "Runtime Lead", "lead": true, "runsOn": "QA Agent", "duty": "Validates static hypotheses with live traces and runtime captures"},
+        {"id": "re-frida", "name": "Instrumentation", "runsOn": "Worker Agent", "duty": "Frida hooks, API call tracing, and non-invasive observation"},
+        {"id": "re-debug", "name": "Debugger & Trace", "runsOn": "Lead, rig lock", "duty": "GDB/LLDB/Rizin sessions, memory snapshots, crash triage"},
+        {"id": "re-device", "name": "Sandbox & Device Rig", "runsOn": "Lead, rig lock", "duty": "Exclusive access to test devices, emulators, and isolated sandboxes"},
+        {"id": "re-verify", "name": "Diff & Verification", "runsOn": "Second Reviewer", "duty": "Cross-checks static findings against runtime telemetry and version diffs"}
+      ]
+    },
+    {
+      "id": "reconstruction",
+      "name": "Reconstruction Lab",
+      "roles": [
+        {"id": "re-rec-lead", "name": "Reconstruction Lead", "lead": true, "runsOn": "Lead Agent", "duty": "Clean-room specification, coverage obligations, and architectural parity"},
+        {"id": "re-reimpl", "name": "Clean-Room Builder", "runsOn": "Worker Agent", "duty": "Reimplements verified interfaces, parsers, and behavior from specs"},
+        {"id": "re-tests", "name": "Differential Tests", "runsOn": "QA Agent", "duty": "Golden fixtures, parity tests, and regression harnesses"},
+        {"id": "re-report", "name": "Evidence & Reporting", "runsOn": "Worker Agent", "duty": "Publishes structured findings, diagrams, and evidence bundles"}
+      ]
+    }
+  ]
+}

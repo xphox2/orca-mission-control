@@ -1,0 +1,51 @@
+{
+  "departments": [
+    {
+      "id": "executive",
+      "name": "Executive",
+      "roles": [
+        {"id": "executive", "name": "Executive", "lead": true, "runsOn": "Lead Agent", "duty": "Owns the plan, writes architecture and specs, does every final review, approves milestone gates"},
+        {"id": "pm", "name": "Project Manager", "runsOn": "Worker Agent", "duty": "Keeps the tracker, batch sequencing, editor-lock schedule, event feed and spend ledger"}
+      ]
+    },
+    {
+      "id": "engineering",
+      "name": "Engineering",
+      "roles": [
+        {"id": "eng-lead", "name": "Engineering Lead", "lead": true, "runsOn": "Lead Agent", "duty": "Architecture, module boundaries, shared headers and schemas, owns each engineering pull request"},
+        {"id": "eng-gameplay", "name": "Gameplay Systems", "runsOn": "Worker Agent", "duty": "Core gameplay mechanics, abilities, interaction and combat code from specs"},
+        {"id": "eng-world", "name": "World and PCG", "runsOn": "Worker Agent / Editor Lock", "duty": "World generation, streaming, PCG graphs, level tools and bakes"},
+        {"id": "eng-ui", "name": "UI and Menus", "runsOn": "Worker Agent", "duty": "Menu screens, CommonUI/UMG view-models, HUD"},
+        {"id": "eng-data", "name": "Data and Economy", "runsOn": "Worker Agent", "duty": "DataAssets, CSV/JSON schemas, importers, progression and balance tables"},
+        {"id": "eng-net", "name": "Persistence and Net", "runsOn": "Lead + Worker Agent", "duty": "Save system, replication correctness, multiplayer and server"},
+        {"id": "eng-tools", "name": "Tools", "runsOn": "Worker Agent", "duty": "Build scripts, CI, automation, Mission Control"}
+      ]
+    },
+    {
+      "id": "qa",
+      "name": "Quality Assurance",
+      "roles": [
+        {"id": "qa-lead", "name": "QA Lead", "lead": true, "runsOn": "QA Agent", "duty": "Runs the review-and-fix loop; reports no issues or escalates"},
+        {"id": "qa-build", "name": "Build and Test Runner", "runsOn": "QA Agent", "duty": "Compiles Unreal targets, runs automated tests, watches CI"},
+        {"id": "qa-second", "name": "Second Reviewer", "runsOn": "Second Reviewer", "duty": "Independent review inside the QA loop"},
+        {"id": "qa-pr", "name": "PR Reviewers", "runsOn": "Review Agents", "duty": "Standing batch review of every pull request"},
+        {"id": "qa-play", "name": "Play-tester", "runsOn": "Lead, editor lock", "duty": "Drives PIE sessions through the Unreal connector and records evidence"},
+        {"id": "qa-balance", "name": "Balance Analyst", "runsOn": "Worker Agent", "duty": "Deterministic simulation and economy/progression checks"},
+        {"id": "qa-perf", "name": "Performance", "runsOn": "Lead, editor lock", "duty": "Frame, memory, draw-call and GPU budgets"}
+      ]
+    },
+    {
+      "id": "graphics",
+      "name": "Graphics Design",
+      "roles": [
+        {"id": "gfx-lead", "name": "Graphics Lead", "lead": true, "runsOn": "Lead Agent", "duty": "Art bible, look targets, asset ledger and licences, purchase shortlist"},
+        {"id": "gfx-scout", "name": "Asset Scout", "runsOn": "Worker + Lead (Fab search)", "duty": "Finds and vets Unreal asset packs, maintains the asset lock file"},
+        {"id": "gfx-env", "name": "Environment Artist", "runsOn": "Lead, editor lock", "duty": "Set dressing, lighting, materials and shaders"},
+        {"id": "gfx-level", "name": "Level Designer", "runsOn": "Lead, editor lock", "duty": "Level layout plans, grey-box, set dressing"},
+        {"id": "gfx-ui", "name": "UI and UX Designer", "runsOn": "Worker + Reviewer", "duty": "Menu and HUD look, icons, typography"},
+        {"id": "gfx-anim", "name": "Characters and Animation", "runsOn": "Lead, editor lock", "duty": "Rigs, retargeting, animation blueprints"},
+        {"id": "gfx-review", "name": "Visual Reviewer", "runsOn": "Visual Reviewer", "duty": "Reviews screenshots and captures against the art bible"}
+      ]
+    }
+  ]
+}
