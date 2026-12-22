@@ -306,8 +306,9 @@ func TestStuckScriptWarnsWhenTheActivityIsNotKnown(t *testing.T) {
 // The page says at the source when the list of workers does not cover every run.
 func TestStuckScriptWarnsWhenTheListIsOfOneRun(t *testing.T) {
 	for note, want := range map[string]string{
-		"":             "",
-		"one run only": "mc-stuck: the list of workers: one run only; stuck workers of other runs may be missing\n",
+		"":              "",
+		"one run only":  "mc-stuck: the list of workers: one run only; stuck workers of other runs may be missing\n",
+		"not every run": "mc-stuck: the list of workers: not every run; stuck workers of other runs may be missing\n",
 	} {
 		addr := stuckServe(t, stuckSnapshot{GeneratedAt: time.Now().UTC(), Sources: []stuckSource{{"orca", note}, {"git", "something else"}}})
 		res := stuckRun(t, "MC_ADDR="+addr, "MC_DATA="+t.TempDir())

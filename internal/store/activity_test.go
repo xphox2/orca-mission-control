@@ -611,12 +611,13 @@ func TestActivityListingThatLacksWorkersIsAnnounced(t *testing.T) {
 	}
 }
 
-// The source says when Orca lists the workers of one run only.
+// The source says when Orca lists the workers of one run only, and when the list
+// does not say what it covers.
 func TestOneRunOnlyIsSaidAtTheSource(t *testing.T) {
 	s := testStore()
-	for i, tt := range []struct{ scope, want string }{{"all", ""}, {"bound", "one run only"}, {"flag", "one run only"}, {"", ""}} {
+	for i, tt := range []struct{ scope, want string }{{"all", ""}, {"bound", "one run only"}, {"flag", "one run only"}, {"", "not every run"}} {
 		at := t0.Add(time.Duration(i) * time.Second)
-		changed := s.Apply(model.Patch{Source: "orca", Orca: []model.OrcaWorker{}, OrcaScope: tt.scope}, nil, 5*time.Second, at)
+		changed := s.Apply(model.Patch{Source: "orca", Orca: []model.OrcaWorker{}, OrcaAll: tt.scope == "all", OrcaScope: tt.scope}, nil, 5*time.Second, at)
 		if got := s.Snapshot(at).Sources[0].Note; got != tt.want {
 			t.Errorf("scope %q: note = %q, want %q", tt.scope, got, tt.want)
 		}
@@ -743,6 +744,7 @@ func TestOnlyAListingOfTheSameScopeShowsAWorkerMissing(t *testing.T) {
 	type scope struct{ source, run string }
 	all, runA, runB, mixed := scope{"all", ""}, scope{"bound", "a"}, scope{"bound", "b"}, scope{model.OrcaScopeMixed, ""}
 	flagA, flagNone, boundNone := scope{"flag", "a"}, scope{"flag", ""}, scope{"bound", ""} // the last two do not say which run
+	none, newer := scope{"", ""}, scope{"of a newer Orca", "a"}
 	for _, tt := range []struct {
 		had, lacks scope
 		gone       bool
@@ -750,6 +752,7 @@ func TestOnlyAListingOfTheSameScopeShowsAWorkerMissing(t *testing.T) {
 		{all, all, true}, {runA, all, true}, {runA, runA, true},
 		{all, mixed, false}, {all, runA, false}, {runA, runB, false}, {runA, mixed, false}, {mixed, mixed, false},
 		{flagA, runA, true}, {flagA, runB, false}, {flagNone, boundNone, false}, {boundNone, boundNone, false}, {boundNone, all, true},
+		{none, none, false}, {all, none, false}, {none, runA, false}, {none, all, true}, {newer, newer, false},
 	} {
 		s := testStore()
 		startLocal(s, t0, "ctx_1")
@@ -786,11 +789,14 @@ func TestScopeNoteStaysWhileTheListingFails(t *testing.T) {
 	}{
 		{"all", nil, broken, ""},
 		{"bound", []model.OrcaWorker{}, nil, "one run only"},
-		{"", nil, broken, "one run only"},
+		{"", nil, broken, "one run only"}, // nothing was read, so nothing is known of what it covers
 		{"all", []model.OrcaWorker{}, broken, "one run only"},
 		{model.OrcaScopeMixed, []model.OrcaWorker{}, broken, "not every run"},
 		{"of a newer Orca", []model.OrcaWorker{}, nil, "not every run"},
 		{"all", []model.OrcaWorker{}, nil, ""},
+		{"", []model.OrcaWorker{}, broken, "not every run"},
+		{"all", []model.OrcaWorker{}, nil, ""},
+		{"", []model.OrcaWorker{}, nil, "not every run"},
 	} {
 		at := t0.Add(time.Duration(i) * time.Second)
 		s.Apply(model.Patch{Source: "orca", Orca: tt.rows, OrcaAll: tt.scope == "all", OrcaScope: tt.scope}, tt.err, 5*time.Second, at)
@@ -862,6 +868,8 @@ func TestFollowUpWorkOrcaCannotCallLive(t *testing.T) {
 						}
 						for at := 5 * time.Second; at <= tt.found; at += 5 * time.Second {
 							applyRows(s, t0.Add(again+at), row(at))
+							wantState(t, s, t0.Add(again+at), "w1", model.StateWorking)
+							wantSlots(t, s, t0.Add(again+at), 1)
 							if got := stuckAt(s, "w1", t0.Add(again+at)); at <= tt.found-2*mins && got != "" {
 								t.Fatalf("%s into the second job: stuck = %q", at, got)
 							}
@@ -905,7 +913,7 @@ func TestUnknownLivenessAfterAnExit(t *testing.T) {
 			s.Snapshot(now)
 			applyRows(s, now, orcaRow("w1", "succeeded", "exited"))
 			applyRows(s, now.Add(time.Second), orcaRow("w1", "ready", "unverifiable"))
-			wantState(t, s, now.Add(time.Second), "w1", "")
+			wantState(t, s, now.Add(time.Second), "w1", model.StateWorking)
 		}
 
 		s := testStore()
@@ -919,6 +927,115 @@ func TestUnknownLivenessAfterAnExit(t *testing.T) {
 			t.Errorf("%s after the exit: state = %q", later, a.State)
 		}
 		wantGone(t, s, now.Add(mins), "w1")
+	}
+}
+
+// A row without a state says nothing about the task, whatever it says about the
+// terminal: a worker that is over stays over, with one completion line, and still
+// gets its next job when a row says that the task is not over.
+func TestRowWithoutAStateIsNoNewJob(t *testing.T) {
+	for _, over := range []string{"succeeded", "failed"} {
+		for _, liveness := range []string{"", "unverifiable", "live", "exited"} {
+			for _, later := range []time.Duration{5 * time.Second, 2 * mins} { // on screen, and cleared
+				t.Run(over+"/"+liveness+"/"+later.String(), func(t *testing.T) {
+					s := testStore()
+					startLocal(s, t0, "w1")
+					applyRows(s, t0.Add(mins), orcaRow("w1", "ready", "live"))
+					end := orcaRow("w1", over, "live")
+					applyRows(s, t0.Add(2*mins), end)
+					want := orcaState(end)
+					now := t0.Add(2*mins + later)
+					s.Snapshot(now)
+					still := func(when string) {
+						t.Helper()
+						snap := s.Snapshot(now)
+						if a, ok := findAgent(snap, "w1"); ok != (later < finishedWindow) || (ok && a.State != want) {
+							t.Errorf("%s: state = %q (on screen=%v), want %q", when, a.State, ok, want)
+						}
+						if got := doneLines(snap, "w1"); len(got) != 1 {
+							t.Errorf("%s: %d completion lines, want one", when, len(got))
+						}
+					}
+					applyRows(s, now, orcaRow("w1", "", liveness))
+					still("a row without a state")
+					now = now.Add(time.Second)
+					applyRows(s, now, end)
+					still("the same end again")
+
+					now = now.Add(time.Second)
+					applyRows(s, now, orcaRow("w1", "", liveness))
+					applyRows(s, now, orcaRow("w1", "ready", "unverifiable"))
+					wantState(t, s, now, "w1", model.StateWorking)
+					applyRows(s, now.Add(mins), end)
+					if got := doneLines(s.Snapshot(now.Add(mins)), "w1"); len(got) != 2 {
+						t.Errorf("%d completion lines after the next job, want two", len(got))
+					}
+				})
+			}
+		}
+	}
+
+	// Nor does it say that the job an event has begun is known to Orca: the end
+	// that Orca then names is still that of the job before.
+	for _, liveness := range []string{"", "live"} {
+		s := testStore()
+		startLocal(s, t0, "w1")
+		applyRows(s, t0.Add(mins), orcaRow("w1", "succeeded", "live"))
+		again := t0.Add(2 * mins)
+		applyEvents(s, again, stateEvent("again", "w1", model.EvAgentStart, "", again))
+		applyRows(s, again.Add(5*time.Second), orcaRow("w1", "", liveness))
+		applyRows(s, again.Add(10*time.Second), orcaRow("w1", "succeeded", "live"))
+		wantState(t, s, again.Add(10*time.Second), "w1", model.StateWorking)
+	}
+
+	// Nor is a finished worker one whose activity is missed.
+	s := testStore()
+	startLocal(s, t0, "w1")
+	applyRows(s, t0.Add(mins), orcaRow("w1", "succeeded", "live"))
+	bare := orcaRow("w1", "", "")
+	bare.Terminal = "term_1"
+	for _, at := range []time.Duration{mins + 20*time.Second, 5 * mins, 6 * mins} { // on screen, and cleared
+		applyRows(s, t0.Add(at), bare)
+		if att := unread(s.Snapshot(t0.Add(at))); len(att) != 0 {
+			t.Errorf("at %s: attention = %+v, want none", at, att)
+		}
+	}
+}
+
+// Nor does such a row change which turn belongs to which job: the turn of the job
+// before is no work on the next one, and the first turn of the next one is.
+func TestRowWithoutAStateKeepsTheTurnsApart(t *testing.T) {
+	first, second := t0.Add(mins), t0.Add(5*mins)
+	for _, tt := range []struct {
+		name       string
+		bare, next time.Time // the turn in the row without a state (zero: none) and in the next job's first row
+		want       string    // four minutes into the next job, its turn over for three
+	}{
+		{"the old turn goes on", time.Time{}, first, ""},
+		{"the next turn has begun", second, second, "stopped without reporting"},
+	} {
+		s := testStore()
+		startLocal(s, t0, "w1")
+		applyRows(s, first, termRow("w1", "working", first))
+		over := termRow("w1", "working", first)
+		over.State = "succeeded"
+		applyRows(s, t0.Add(4*mins), over)
+		bare := orcaRow("w1", "", "live")
+		if !tt.bare.IsZero() {
+			bare = termRow("w1", "working", tt.bare)
+			bare.State = ""
+		}
+		applyRows(s, t0.Add(4*mins+10*time.Second), bare)
+
+		again := t0.Add(4*mins + 20*time.Second)
+		applyRows(s, again, termRow("w1", "working", tt.next))
+		ended := termRow("w1", "done", again.Add(mins))
+		ended.TurnSeen = true
+		applyRows(s, again.Add(mins), ended)
+		applyRows(s, again.Add(4*mins), ended)
+		if got := stuckAt(s, "w1", again.Add(4*mins)); got != tt.want {
+			t.Errorf("%s: stuck = %q, want %q", tt.name, got, tt.want)
+		}
 	}
 }
 
@@ -976,6 +1093,11 @@ func TestEveryUnfinishedWorkerIsFoundInTheEnd(t *testing.T) {
 			}
 			if got := stuckAt(s, "ctx_1", t0.Add(62*mins)); got != "no news for 1h 2m" {
 				t.Errorf("%s, events %v: stuck = %q", name, events, got)
+			}
+			// While Orca lists nobody the time does not grow: nobody was asked.
+			s.Apply(model.Patch{Source: "orca"}, errors.New("orca is not running"), 5*time.Second, t0.Add(5*time.Hour))
+			if got := stuckAt(s, "ctx_1", t0.Add(5*time.Hour)); got != "no news for 1h 2m" {
+				t.Errorf("%s, events %v: after an outage: stuck = %q", name, events, got)
 			}
 		}
 	}

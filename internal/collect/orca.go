@@ -288,6 +288,13 @@ type orcaScope struct {
 	Run    string `json:"run"`    // that one run
 }
 
+// sameAs reports whether two pages list the same: one run is the same run
+// whether Orca was told to list it or its terminal is bound to it.
+func (s orcaScope) sameAs(t orcaScope) bool {
+	one := func(s orcaScope) bool { return s.Run != "" && (s.Source == "flag" || s.Source == "bound") }
+	return s == t || (one(s) && one(t) && s.Run == t.Run)
+}
+
 // listWorkers reads the worker listing page by page until Orca names no next
 // page. On an error it returns what was read before the failure.
 func (o *Orca) listWorkers(ctx context.Context) (list workerList, err error) {
@@ -307,12 +314,15 @@ func (o *Orca) listWorkers(ctx context.Context) (list workerList, err error) {
 			return list, fmt.Errorf("orca worker-list: %w", err)
 		}
 		if page.scope.Source == "" && o.cfg.OrcaRun != "" {
-			page.scope = orcaScope{Source: "flag", Run: o.cfg.OrcaRun}
+			page.scope.Source = "flag"
+			if page.scope.Run == "" {
+				page.scope.Run = o.cfg.OrcaRun
+			}
 		}
 		// The list is only as wide as its narrowest page.
 		if list.pages == 0 {
 			list.scope = page.scope
-		} else if list.scope != page.scope {
+		} else if !list.scope.sameAs(page.scope) {
 			list.scope = orcaScope{Source: model.OrcaScopeMixed}
 		}
 		list.all = list.scope.Source == "all" && o.cfg.OrcaRun == ""

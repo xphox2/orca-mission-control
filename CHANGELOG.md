@@ -8,18 +8,19 @@ No worker stays on screen unnoticed, and follow-up work counts as a new job.
 
 ### Stuck workers
 
-- New reason "no news for 1h 5m": nothing new from or about the worker for an hour, and no other reason can be told, for example because it has no terminal or its activity cannot be read. Such a worker used to stay on screen for ever as if all were well. It may still be at work, so look before you stop it. While Orca cannot list any workers, no time counts.
+- New reason "no news", given after an hour, for example "no news for 1h 20m": nothing new from or about the worker for that long, and no other reason can be told, for example because it has no terminal or its activity cannot be read. Such a worker used to stay on screen for ever as if all were well. It may still be at work, so look before you stop it. While Orca cannot list any workers, no time counts and the time in the reason stands still.
 - A worker that Orca cannot call live is now also reported when it stops without reporting or goes silent.
 - An agent that called itself idle, but whose terminal hangs at work, is reported as silent.
-- Follow-up work on a finished worker is a new job, also when Orca cannot call the worker live or only an event shows it. The stuck rules hold for it, and the same outcome as before ends it. Such a worker used to stay on screen as working and keep its compute slot. The counter of finished jobs counts both jobs.
+- Follow-up work on a finished worker is a new job, also when Orca cannot call the worker live or only an event shows it. Either way it counts as working, also for the compute slots, and the stuck rules hold for it. The same outcome as before ends it, once Orca has listed the new job as unfinished; until then that outcome is taken for the end of the job before. Such a worker used to stay on screen as working for ever and keep its slot. The counter of finished jobs counts both jobs.
+- A row in Orca's list that gives no state for a finished worker is not a new job: the worker stays finished and its job is counted once.
 - A finished worker that reports `idle` leaves the screen like any other.
 
 ### Lists that do not cover every run
 
-- Orca's list of workers counts as covering every run only when all of its pages say so. When they do not agree, the `orca` source says "not every run". The note stays while the list cannot be read in full.
-- A list that is narrower than the one before no longer makes the workers of other runs look gone; their activity is marked "(last known)". A list of one run still shows that a worker of that run is missing, if Orca names the run.
+- Orca's list of workers counts as covering every run only when all of its pages say so. When they do not agree, or do not say what they cover, the `orca` source says "not every run", and no worker is called missing because of such a list. A list that cannot be read in full does not take the note away; when the pages that were read show a restriction, the note names that one.
+- A list that is narrower than the one before no longer makes the workers of other runs look gone; their activity is marked "(last known)". A list of one run still shows that a worker of that run is missing, if Orca names the run, or if the dashboard asked for that run and Orca names no scope.
 - When the list becomes wider, old failures that it shows for the first time are not announced as new.
-- `scripts/mc-stuck.sh` warns on stderr when the list does not cover every run. Its exit codes are the same.
+- `scripts/mc-stuck.sh` warns on stderr when the list does not cover every run, or does not say what it covers. Its exit codes are the same.
 
 ### Other
 

@@ -429,7 +429,7 @@ func TestListedWorkerWithoutAVerdictStays(t *testing.T) {
 	wantGone(t, s, t0.Add(34*time.Minute), "w2")
 	// Unfinished again: that is follow-up work, though Orca cannot call it live.
 	applyRows(s, t0.Add(35*time.Minute), orcaRow("w2", "ready", "unverifiable"))
-	wantState(t, s, t0.Add(35*time.Minute), "w2", "")
+	wantState(t, s, t0.Add(35*time.Minute), "w2", model.StateWorking)
 }
 
 func TestStuckEdges(t *testing.T) {

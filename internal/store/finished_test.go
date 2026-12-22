@@ -151,6 +151,24 @@ func TestFinishedCounterWithFollowUpWork(t *testing.T) {
 	}
 }
 
+// A row that has no state is no job, so the same end after it is not counted.
+func TestFinishedCounterIgnoresRowsWithoutAState(t *testing.T) {
+	for _, liveness := range []string{"", "live", "exited"} {
+		for _, later := range []time.Duration{5 * time.Second, 2 * time.Minute} { // on screen, and cleared
+			s := testStore()
+			startLocal(s, t0, "w1")
+			over, now := orcaRow("w1", "succeeded", "live"), t0.Add(time.Minute)
+			applyRows(s, t0, orcaRow("w1", "ready", "live"))
+			applyRows(s, now, over)
+			now = now.Add(later)
+			s.Snapshot(now)
+			applyRows(s, now, orcaRow("w1", "", liveness))
+			applyRows(s, now.Add(5*time.Second), over)
+			wantFinished(t, s, now.Add(5*time.Second), 1, 0)
+		}
+	}
+}
+
 // A single listing without the worker does not mark its activity as old when the
 // listing is one that counts, and a listing of another run in between neither
 // begins nor confirms that the worker is missing.

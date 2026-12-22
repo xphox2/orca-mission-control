@@ -146,6 +146,33 @@ func TestQuestionStaysAskedAcrossManyEvents(t *testing.T) {
 
 // The idSet forgets the oldest entries when it is full, so it cannot grow
 // without limit.
+func TestListedScopesAreBounded(t *testing.T) {
+	s := testStore()
+	list := func(i int, p model.Patch) {
+		p.Source, p.Orca = "orca", []model.OrcaWorker{}
+		s.Apply(p, nil, 5*time.Second, t0.Add(time.Duration(i)*time.Second))
+	}
+	run := func(name string) model.Patch { return model.Patch{OrcaScope: "bound", OrcaScopeRun: name} }
+	for i := 0; i < 3*maxScopes; i++ {
+		list(i, run("kept")) // in use all along: never the oldest
+		list(i, run(fmt.Sprint("r", i)))
+	}
+	if n := s.listed.len(); n > maxScopes {
+		t.Errorf("%d scopes are remembered, want at most %d", n, maxScopes)
+	}
+	if !s.listed.has(scopeKey(run("kept"))) || s.listed.has(scopeKey(run("r0"))) {
+		t.Error("the scope in use was forgotten, or the oldest was kept")
+	}
+	// A listing of every run covers every other one, so it is never forgotten.
+	list(0, model.Patch{OrcaAll: true, OrcaScope: "all"})
+	for i := 0; i < 3*maxScopes; i++ {
+		list(i, run(fmt.Sprint("s", i)))
+	}
+	if !s.listed.has(scopeAll) || s.listed.len() > maxScopes {
+		t.Errorf("after a listing of every run: %d scopes, all = %v", s.listed.len(), s.listed.has(scopeAll))
+	}
+}
+
 func TestIDSetIsBounded(t *testing.T) {
 	set := newIDSet(3)
 	for _, id := range []string{"a", "b", "c"} {

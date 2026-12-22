@@ -1135,15 +1135,28 @@ func TestOrcaCollectNamesTheScope(t *testing.T) {
 		if err != nil || patch.OrcaScope != tt.want || patch.OrcaAll != (tt.want == "all") {
 			t.Errorf("source %q, run %q: scope = %q, all = %v, err = %v", tt.source, tt.run, patch.OrcaScope, patch.OrcaAll, err)
 		}
-		// When Orca names no scope, the run is the one it was asked for.
+		// When Orca names no scope and no run, the run is the one it was asked for.
 		if tt.source == "" && patch.OrcaScopeRun != tt.run {
 			t.Errorf("source %q, run %q: scope run = %q", tt.source, tt.run, patch.OrcaScopeRun)
 		}
 	}
 }
 
+// Orca knows best which run it listed: that it names no source does not matter.
+func TestOrcaCollectKeepsTheRunOrcaNames(t *testing.T) {
+	fake := &orcaFakeRunner{
+		workerOut: []byte(`{"ok":true,"result":{"scope":{"run":"run_full"},"workers":[]}}`),
+		taskOut:   []byte(orcaTaskListJSON), psOut: []byte(orcaWorktreePsJSON),
+	}
+	patch, err := NewOrca(Config{Run: fake.run, OrcaRun: "run_x"}).Collect(context.Background())
+	if err != nil || patch.OrcaScope != "flag" || patch.OrcaScopeRun != "run_full" || patch.OrcaAll {
+		t.Errorf("scope = %q %q, all = %v, err = %v; want the run that Orca names", patch.OrcaScope, patch.OrcaScopeRun, patch.OrcaAll, err)
+	}
+}
+
 // A listing covers what all of its pages cover, not what the last one does.
 func TestOrcaCollectTakesTheScopeOfAllPages(t *testing.T) {
+	const flagA, bound, flag = `{"source":"flag","run":"a"}`, `{"source":"bound"}`, `{"source":"flag"}`
 	const all, runA, runB, none = `{"source":"all"}`, `{"source":"bound","run":"a"}`, `{"source":"bound","run":"b"}`, `{}`
 	for _, tt := range []struct {
 		pages []string
@@ -1157,6 +1170,11 @@ func TestOrcaCollectTakesTheScopeOfAllPages(t *testing.T) {
 		{[]string{all, runA, all}, "mixed", ""},
 		{[]string{none, all}, "mixed", ""},
 		{[]string{runA, runB}, "mixed", ""},
+		{[]string{runA, flagA}, "bound", "a"}, // the same run, however Orca came to list it
+		{[]string{flagA, runA, flagA}, "flag", "a"},
+		{[]string{flagA, runB}, "mixed", ""},
+		{[]string{bound, flag}, "mixed", ""}, // they may be two runs
+		{[]string{none, none}, "", ""},
 	} {
 		run := func(_ context.Context, _ string, args ...string) ([]byte, error) {
 			switch args[1] {

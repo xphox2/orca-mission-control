@@ -300,8 +300,9 @@ type Patch struct {
 	Orca    []OrcaWorker // full current list (orca collector)
 	OrcaAll bool         // the list covers every run, so a worker missing from it is gone
 	// OrcaScope is the scope Orca names for the list: "all", or "flag" or
-	// "bound" for one run only; empty when it names none, and OrcaScopeMixed
-	// when its pages do not agree. OrcaScopeRun is that one run, if named.
+	// "bound" for one run only; empty when it names none, so that nobody knows
+	// what the list covers, and OrcaScopeMixed when its pages do not agree.
+	// OrcaScopeRun is that one run, if named.
 	OrcaScope    string
 	OrcaScopeRun string
 	// OrcaActivityError says why the terminal activity could not be read;

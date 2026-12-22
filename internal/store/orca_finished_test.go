@@ -15,7 +15,7 @@ func orcaRow(id, state, liveness string, attention ...string) model.OrcaWorker {
 	return model.OrcaWorker{DispatchID: id, TaskID: "task-" + id, State: state, Liveness: liveness, Attention: attention}
 }
 
-// applyRows applies a complete listing. No rows is an empty list, as the
+// applyRows applies a complete listing of every run. No rows is an empty list, as the
 // collector sends it; nil would mean that nothing was listed at all. A row that
 // says something about the terminal counts as read and listed.
 func applyRows(s *Store, now time.Time, rows ...model.OrcaWorker) bool {
@@ -25,7 +25,7 @@ func applyRows(s *Store, now time.Time, rows ...model.OrcaWorker) bool {
 		r.TerminalListed = r.TerminalListed || r.AgentState != "" || !r.LastActivity.IsZero() || r.WaitingForPermission
 		r.ActivityRead = r.ActivityRead || r.TerminalListed
 	}
-	return s.Apply(model.Patch{Source: "orca", Orca: rows}, nil, 5*time.Second, now)
+	return s.Apply(model.Patch{Source: "orca", Orca: rows, OrcaAll: true, OrcaScope: "all"}, nil, 5*time.Second, now)
 }
 
 func applyEvents(s *Store, now time.Time, events ...model.Event) {
