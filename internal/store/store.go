@@ -37,6 +37,10 @@ const (
 	// work this long after its last event, and is idle from then on. The
 	// longest silence of a lead agent at work that was measured is nine minutes.
 	eventsOnlyAfter = 30 * time.Minute
+	// noNewsAfter: a worker that no other rule finds, because Orca says nothing
+	// about its terminal or never anything new, is stuck after this long. It may
+	// be at work all the same, so the limit is long.
+	noNewsAfter = time.Hour
 	// idleAfter: a live worker that was at work, whose task is not over and
 	// whose agent Orca reports as idle (its turn has ended) for longer than
 	// this is stuck as "stopped without reporting".
@@ -205,9 +209,11 @@ type sourceState struct {
 // the verdict, an older one does not. Per-terminal activity and agent state
 // come from `orca worktree ps --agent-wait --json`.
 type orcaMemo struct {
-	verdict              string    // orcaState of the newest row that had one
+	verdict              string    // orcaState of the newest row that had one; empty again when a new job begins
+	oldVerdict           string    // how the job before ended, until a row shows the new one unfinished
 	since                time.Time // when the verdict, or the worker's exit, was first seen
 	exited               bool      // the newest row said the worker's terminal is gone
+	exitOnly             bool      // the verdict rests on that alone: Orca's state did not say that the task was over
 	settled              bool      // the agent's state came from Orca, not from an event
 	needsAttention       bool      // Orca's Attention contains input or approval
 	attentionSince       time.Time // when Orca first reported needsAttention
@@ -230,6 +236,8 @@ type orcaMemo struct {
 	missedFirst          time.Time // the first of the complete listings in a row that lacked the worker; zero while listed
 	missedLast           time.Time // the newest of them
 	missingSince         time.Time // missedFirst, once a second listing has confirmed it
+	scope                string    // scopeKey of the newest listing that had the worker; empty when none had
+	heard                time.Time // when a row last said something new about the terminal, or was the first
 }
 
 // take merges what a row says about the worker's terminal and its open needs,
@@ -290,7 +298,20 @@ func (m *orcaMemo) take(row model.OrcaWorker, now time.Time) bool {
 	// lacked it, is no news by itself.
 	was.activityRead, was.workedAt, was.terminalMissed = m.activityRead, m.workedAt, m.terminalMissed
 	was.missedFirst, was.missedLast = m.missedFirst, m.missedLast
-	return was != *m
+	changed := was != *m
+	was.activityOld = m.activityOld // whether it could be read says nothing about the worker
+	if was != *m || m.heard.IsZero() {
+		m.heard = now
+	}
+	return changed
+}
+
+// reopenedBy reports whether a row shows that a worker whose task was over has a
+// new job. When only the exit had said that the task was over, the row must say
+// that the worker is live: that Orca cannot tell any more is no new job.
+func (m *orcaMemo) reopenedBy(row model.OrcaWorker) bool {
+	verdict := orcaState(row)
+	return isFinished(m.verdict) && !isFinished(verdict) && (verdict != "" || !m.exitOnly)
 }
 
 // nextJob begins a new job: the turn that prev was last seen in belongs to the
@@ -323,7 +344,8 @@ type Store struct {
 	cleared      *clearedSet             // agents that left the snapshot
 	orca         map[string]*orcaMemo    // what Orca last said about an agent
 	stateAt      map[string]time.Time    // time of the newest event that set an agent's state
-	orcaListed   bool                    // a complete Orca listing was applied before
+	listed       map[string]bool         // the scopes (scopeKey) of the complete Orca listings so far
+	listedAt     time.Time               // when Orca last listed workers, if only in part
 	born         time.Time               // the first Apply: what happened before is history
 	activityOK   time.Time               // the last time the terminal activity was read, or first asked for
 	activityErr  string                  // why it could not be read; empty when it was
@@ -355,6 +377,7 @@ func New(departments []model.Department) *Store {
 		seenAt:   map[string]time.Time{},
 		cleared:  &clearedSet{agents: map[string]*clearedAgent{}, limit: maxCleared},
 		orca:     map[string]*orcaMemo{},
+		listed:   map[string]bool{},
 		stateAt:  map[string]time.Time{},
 		lastJob:  map[string]*finishedJob{},
 		spend:    map[string]*model.SpendRow{},
@@ -422,7 +445,7 @@ func (s *Store) Apply(p model.Patch, err error, interval time.Duration, now time
 	}
 	if p.Orca != nil {
 		// With an error the listing is cut short, so a missing row says nothing.
-		if s.applyOrca(p.Orca, err == nil, p.OrcaAll, now) {
+		if s.applyOrca(p, err == nil, now) {
 			changed = true
 		}
 		activityErr := p.OrcaActivityError
@@ -438,11 +461,14 @@ func (s *Store) Apply(p model.Patch, err error, interval time.Duration, now time
 		}
 	}
 	if p.Source == "orca" {
-		if err != nil && s.noteUnheard(p.Orca) {
+		if (err != nil || !p.OrcaAll) && s.noteUnheard(p.Orca, now) {
 			changed = true
 		}
-		if st := s.sources[p.Source]; p.Orca != nil && st.note != scopeNote(p.OrcaScope) {
-			st.note = scopeNote(p.OrcaScope)
+		// A listing that failed or was cut short does not show that the
+		// restriction is over; one that names a restriction shows that.
+		note, st := scopeNote(p.OrcaScope), s.sources[p.Source]
+		if (err == nil && p.Orca != nil || note != "") && st.note != note {
+			st.note = note
 			changed = true
 		}
 	}
@@ -854,7 +880,9 @@ func (s *Store) restore(id string) {
 // setEventState applies the state an event reports. An event from before the
 // moment Orca said the task was over cannot make the agent unfinished again:
 // a server that starts while Orca's list arrives first would otherwise show
-// every finished worker at its desk while the event log is replayed.
+// every finished worker at its desk while the event log is replayed. A newer one
+// begins a new job, whose clock starts at the event; only that the worker is idle
+// is no job.
 func (s *Store) setEventState(a *model.Agent, state string, at time.Time) {
 	switch {
 	case isFinished(state):
@@ -866,8 +894,12 @@ func (s *Store) setEventState(a *model.Agent, state string, at time.Time) {
 		s.stateAt[a.ID] = at
 	}
 	if memo := s.orca[a.ID]; memo != nil {
-		if isFinished(memo.verdict) && !isFinished(state) && at.Before(memo.since) {
-			return
+		if isFinished(memo.verdict) && !isFinished(state) {
+			if at.Before(memo.since) || state == model.StateIdle {
+				return
+			}
+			memo.nextJob(*memo)
+			memo.verdict, memo.oldVerdict, memo.jobSince = "", memo.verdict, at
 		}
 		memo.settled = false
 	}
@@ -898,11 +930,15 @@ func (s *Store) noteSeen(id string, at time.Time) {
 
 // applyOrca merges the current Orca worker list into agents and reports
 // whether anything visible changed. complete says that the list was read to
-// its end, all that it covers the workers of every run.
-func (s *Store) applyOrca(rows []model.OrcaWorker, complete, all bool, now time.Time) bool {
+// its end.
+func (s *Store) applyOrca(p model.Patch, complete bool, now time.Time) bool {
 	changed := false
-	listed := make(map[string]bool, len(rows))
-	for _, row := range rows {
+	s.listedAt = now
+	// What a listing says first about a worker is news only if one that covered
+	// as much came before; else it may have been so for long.
+	covered := s.listed[scopeAll] || s.listed[scopeKey(p)]
+	listed := make(map[string]bool, len(p.Orca))
+	for _, row := range p.Orca {
 		listed[row.DispatchID] = true
 		if c := s.cleared.agents[row.DispatchID]; c != nil {
 			// A stale row must not bring back an agent that left the
@@ -935,12 +971,13 @@ func (s *Store) applyOrca(rows []model.OrcaWorker, complete, all bool, now time.
 			s.agents[a.ID] = a
 			s.agentOrder = append(s.agentOrder, a.ID)
 			memo := &orcaMemo{
-				verdict: a.State,
-				since:   now,
-				exited:  row.Liveness == "exited",
-				settled: true,
+				verdict:  a.State,
+				since:    now,
+				exited:   row.Liveness == "exited",
+				exitOnly: exitOnly(row),
+				settled:  true,
 			}
-			if s.orcaListed {
+			if covered {
 				// It was not in the listing before, so all of this is news.
 				memo.jobSince = now
 				if isFinished(a.State) {
@@ -951,6 +988,7 @@ func (s *Store) applyOrca(rows []model.OrcaWorker, complete, all bool, now time.
 			}
 			s.noteJob(memo, row)
 			memo.take(row, now)
+			memo.scope = scopeKey(p)
 			s.orca[a.ID] = memo
 			s.noteSeen(a.ID, now)
 			changed = true
@@ -974,16 +1012,18 @@ func (s *Store) applyOrca(rows []model.OrcaWorker, complete, all bool, now time.
 			s.orca[a.ID] = memo
 		}
 		s.noteJob(memo, row)
+		news := covered || memo.scope != ""
+		memo.scope = scopeKey(p)
 		if memo.take(row, now) {
 			changed = true
 		}
-		if s.settle(a, row, now) {
+		if s.settle(a, row, news, now) {
 			changed = true
 		}
 	}
 	if complete {
-		s.orcaListed = true
-		if s.noteMissing(listed, all, now) {
+		s.listed[scopeKey(p)] = true
+		if p.OrcaScope != model.OrcaScopeMixed && s.noteMissing(listed, p.OrcaAll, scopeKey(p), now) {
 			changed = true
 		}
 	}
@@ -1006,16 +1046,17 @@ func (s *Store) unreadWorkers(rows []model.OrcaWorker) string {
 	return fmt.Sprintf("Orca's activity listing was cut short or late and lacks %d unfinished worker(s)", n)
 }
 
-// noteUnheard marks what is known of the workers that a failed or cut listing
-// has no row for as old, and reports whether anything changed.
-func (s *Store) noteUnheard(rows []model.OrcaWorker) bool {
+// noteUnheard marks what is known of the workers that a failed, cut or narrower
+// listing has no row for as old, and reports whether anything changed. A worker that
+// is missing, or that this very listing (at now) shows missing, is noteMissing's.
+func (s *Store) noteUnheard(rows []model.OrcaWorker, now time.Time) bool {
 	heard := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		heard[row.DispatchID] = true
 	}
 	changed := false
 	for id, memo := range s.orca {
-		if !heard[id] && !memo.activityOld {
+		if !heard[id] && !memo.activityOld && memo.missingSince.IsZero() && !memo.missedLast.Equal(now) {
 			memo.activityOld = true
 			changed = true
 		}
@@ -1023,22 +1064,43 @@ func (s *Store) noteUnheard(rows []model.OrcaWorker) bool {
 	return changed
 }
 
-// scopeNote is what the page says about a worker list that covers one run only:
-// the workers of other runs are not in it, and "no longer listed by Orca" cannot
-// be told of a worker that was never listed.
+// scopeNote is what the page and scripts/mc-stuck.sh say about a worker list that
+// does not cover every run: the workers of other runs may not be in it, and "no
+// longer listed by Orca" cannot be told of a worker that was never listed.
 func scopeNote(scope string) string {
-	if scope == "" || scope == "all" {
+	switch scope {
+	case "", "all":
 		return ""
+	case "flag", "bound":
+		return "one run only"
 	}
-	return "one run only"
+	return "not every run" // the pages do not agree, or a scope of a newer Orca
+}
+
+// scopeAll is the scopeKey of a listing that covers every run, and scopeNoRun
+// that of one that covers a single run without naming it.
+const scopeAll, scopeNoRun = "all", "run "
+
+// scopeKey tells apart what two listings cover. It is never empty. One run is the
+// same run however Orca came to list only that one.
+func scopeKey(p model.Patch) string {
+	switch {
+	case p.OrcaAll:
+		return scopeAll
+	case p.OrcaScope == "flag", p.OrcaScope == "bound":
+		return scopeNoRun + p.OrcaScopeRun
+	}
+	return "scope " + p.OrcaScope
 }
 
 // noteJob looks, before a row is merged, whether it begins a new job on a
 // terminal that had one before: follow-up work for the same worker, or a new
 // worker in the terminal of an earlier one.
 func (s *Store) noteJob(memo *orcaMemo, row model.OrcaWorker) {
-	verdict := orcaState(row)
-	if isFinished(memo.verdict) && verdict != "" && !isFinished(verdict) {
+	if !isFinished(orcaState(row)) {
+		memo.oldVerdict = "" // the next end is that of the new job
+	}
+	if memo.reopenedBy(row) {
 		memo.nextJob(*memo)
 	} else if memo.terminal == "" && row.Terminal != "" {
 		var prev orcaMemo
@@ -1071,8 +1133,13 @@ func (s *Store) noteJob(memo *orcaMemo, row model.OrcaWorker) {
 // every run: the dashboard was restarted after Orca had dropped the row. One
 // that has been quiet for longer than eventsOnlyAfter is history, not news: the
 // event log is full of workers that never reported their end.
-func (s *Store) noteMissing(listed map[string]bool, all bool, now time.Time) bool {
+//
+// A listing of one run shows a worker missing only if the worker was last listed
+// under the same scope, and the scope names the run: otherwise it may belong to a
+// run that is not in it.
+func (s *Store) noteMissing(listed map[string]bool, all bool, scope string, now time.Time) bool {
 	changed := false
+	same := func(m *orcaMemo) bool { return m.scope == scope && scope != scopeNoRun }
 	if all {
 		for id, a := range s.agents {
 			if s.orca[id] == nil && strings.HasPrefix(id, dispatchPrefix) && now.Sub(a.Updated) <= eventsOnlyAfter {
@@ -1082,8 +1149,8 @@ func (s *Store) noteMissing(listed map[string]bool, all bool, now time.Time) boo
 	}
 	for id, memo := range s.orca {
 		a := s.agents[id]
-		if a == nil || listed[id] || isFinished(a.State) {
-			continue
+		if a == nil || listed[id] || isFinished(a.State) || !(all || same(memo)) {
+			continue // finished, or this listing says nothing about it
 		}
 		memo.missedLast = now
 		if memo.missedFirst.IsZero() {
@@ -1095,7 +1162,7 @@ func (s *Store) noteMissing(listed map[string]bool, all bool, now time.Time) boo
 		}
 		a.Liveness = ""
 		memo.missingSince = memo.missedFirst
-		memo.agentState, memo.idleSince = "", time.Time{}
+		memo.agentState, memo.idleSince, memo.activityOld = "", time.Time{}, false
 		memo.terminalGone, memo.terminalMissed = time.Time{}, time.Time{}
 		memo.waitingForPermission, memo.permissionSince = false, time.Time{}
 		memo.needsAttention, memo.attentionSince = false, time.Time{}
@@ -1109,31 +1176,35 @@ func (s *Store) noteMissing(listed map[string]bool, all bool, now time.Time) boo
 // without having finished. It keeps the newest verdict for the next row.
 func (c *clearedAgent) reopenedBy(row model.OrcaWorker) bool {
 	verdict := orcaState(row)
-	if verdict == "" {
-		// The row does not tell, but Orca has the worker.
-		return !isFinished(c.agent.State) && (c.memo == nil || !isFinished(c.memo.verdict))
-	}
 	if !isFinished(verdict) {
-		return !isFinished(c.agent.State) || (c.memo != nil && isFinished(c.memo.verdict))
+		return !isFinished(c.agent.State) || (c.memo != nil && c.memo.reopenedBy(row))
 	}
 	if c.memo == nil {
 		c.memo = &orcaMemo{}
 	}
-	c.memo.verdict, c.memo.exited = verdict, row.Liveness == "exited"
+	c.memo.verdict, c.memo.exited, c.memo.exitOnly = verdict, row.Liveness == "exited", exitOnly(row)
 	return false
 }
 
 // settle merges Orca's verdict on a known agent into the agent's state and
-// reports whether the state changed. A row without a verdict says nothing.
-func (s *Store) settle(a *model.Agent, row model.OrcaWorker, now time.Time) bool {
+// reports whether the state changed. A row without a verdict says nothing, unless
+// the task was over. news says that an end the row reports is not from before the
+// dashboard was watching.
+func (s *Store) settle(a *model.Agent, row model.OrcaWorker, news bool, now time.Time) bool {
 	verdict, exited := orcaState(row), row.Liveness == "exited"
-	if verdict == "" {
-		return false
-	}
 	memo := s.orca[a.ID]
 	if memo == nil {
 		memo = &orcaMemo{}
 		s.orca[a.ID] = memo
+	}
+	// The worker was over and is not any more: it got follow-up work, or a
+	// stop did not go through.
+	reopened := memo.reopenedBy(row)
+	if verdict == "" && !reopened {
+		return false
+	}
+	if isFinished(verdict) && verdict == memo.oldVerdict && !exited {
+		return false // Orca does not know of the new job yet: this is the end of the one before
 	}
 	before := memo.verdict
 	if verdict != before || (exited && !memo.exited) {
@@ -1141,10 +1212,7 @@ func (s *Store) settle(a *model.Agent, row model.OrcaWorker, now time.Time) bool
 		// said the worker went on, and a worker that is gone does not.
 		memo.verdict, memo.since = verdict, now
 	}
-	memo.exited = exited
-	// The worker was over and is not any more: it got follow-up work, or a
-	// stop did not go through.
-	reopened := isFinished(before) && !isFinished(verdict)
+	memo.exited, memo.exitOnly = exited, exitOnly(row)
 	if reopened {
 		memo.jobSince = now
 		s.noteJobBegun(a.ID, now)
@@ -1169,14 +1237,16 @@ func (s *Store) settle(a *model.Agent, row model.OrcaWorker, now time.Time) bool
 			(isFinished(a.State) && reopened) ||
 			// The question Orca was waiting on is answered.
 			(a.State == model.StateWaiting && memo.settled)
+	case "":
+		take = isFinished(a.State) // and reopened: at it again, but Orca cannot say more
 	}
 	if !take || a.State == verdict {
 		return false
 	}
-	// The first listing after the server started also holds every job that
-	// ended before: that is history, and calling it news would show each old
+	// The first listing of a scope after the server started also holds every job
+	// that ended before: that is history, and calling it news would show each old
 	// failure as a fresh one. A job that began while the server was up is not.
-	history := isFinished(verdict) && before == "" && !s.orcaListed && !a.Started.After(s.born)
+	history := isFinished(verdict) && before == "" && !news && !a.Started.After(s.born)
 	// "Live" alone is no news about an agent nobody has heard from, so it
 	// does not count as an update.
 	if !history && (a.State != "" || isFinished(verdict)) {
@@ -1219,6 +1289,11 @@ func orcaState(row model.OrcaWorker) string {
 		return model.StateWorking
 	}
 	return ""
+}
+
+// exitOnly reports whether a worker counts as over only because it has exited.
+func exitOnly(row model.OrcaWorker) bool {
+	return row.Liveness == "exited" && orcaState(model.OrcaWorker{State: row.State}) == ""
 }
 
 // orcaNeedsAttention reports whether Orca's Attention list says the worker is
@@ -1338,6 +1413,30 @@ func (s *Store) stuckState(a *model.Agent, now time.Time) (bool, string, time.Ti
 	if isFinished(a.State) {
 		return false, "", time.Time{}
 	}
+	if stuck, reason, since := s.knownStuck(a, now); stuck {
+		return true, reason, since
+	}
+	// 9. Orca lists it, but none of the rules above can judge it: its terminal was
+	// never read, it has none, it is in no listing any more that would show it
+	// missing, or nothing in its row ever changes. Without this it would stay on
+	// screen for ever. The time runs to the last listing, not to now: while Orca
+	// cannot list anybody, nobody becomes stuck.
+	if memo := s.orca[a.ID]; memo != nil {
+		since, _ := s.jobStart(a)
+		for _, at := range []time.Time{memo.heard, a.Updated} {
+			if at.After(since) {
+				since = at
+			}
+		}
+		if s.listedAt.Sub(since) > noNewsAfter {
+			return true, "no news for " + dur(now.Sub(since)), since
+		}
+	}
+	return false, "", time.Time{}
+}
+
+// knownStuck is stuckState for what is known about an unfinished agent.
+func (s *Store) knownStuck(a *model.Agent, now time.Time) (bool, string, time.Time) {
 	at := a.Updated
 	if at.IsZero() {
 		at = s.seenAt[a.ID]
@@ -1417,15 +1516,22 @@ func (s *Store) stuckState(a *model.Agent, now time.Time) (bool, string, time.Ti
 		return false, "", time.Time{}
 	}
 	// 7. Stopped without reporting: it was at work, its task is not over and
-	// its turn ended longer than idleAfter ago.
-	if a.Liveness == "live" && !isFinished(memo.verdict) &&
+	// its turn ended longer than idleAfter ago. As above, Orca need not be able
+	// to tell that it is live.
+	if a.Liveness != "exited" && !isFinished(memo.verdict) &&
 		memo.agentState == "idle" && !memo.idleSince.IsZero() && asked.Sub(memo.idleSince) > idleAfter {
 		return true, "stopped without reporting", memo.idleSince
 	}
 	// 8. At work, but its last step (or a newer event) is older than
-	// silentAfter. Without a time from Orca a live worker is not called silent.
-	switch a.State {
-	case model.StateWorking, model.StateReviewing, model.StateWaiting:
+	// silentAfter. Without a time from Orca a worker is not called silent. The
+	// state is empty when Orca cannot call it live and no event gave it one. An
+	// agent that called itself idle is at work when its terminal is.
+	state := a.State
+	if state == model.StateIdle && memo.agentState != "" && memo.agentState != "idle" {
+		state = model.StateWorking
+	}
+	switch state {
+	case model.StateWorking, model.StateReviewing, model.StateWaiting, "":
 		if act := s.lastActivity(a); !act.IsZero() && asked.Sub(act) > silentAfter {
 			return true, "silent for " + dur(now.Sub(act)), act
 		}
@@ -1578,6 +1684,11 @@ func (s *Store) Snapshot(now time.Time) model.Snapshot {
 		}
 		if act := s.lastActivity(&a); !act.IsZero() {
 			a.LastActivity = act
+		} else if s.orca[id] == nil {
+			// Not an Orca worker (the lead's own session): Orca has no
+			// terminal to report on, so its last event is its last activity.
+			// The stuck rules below do not read this field.
+			a.LastActivity = a.Updated
 		}
 		if stuck, reason, _ := s.stuckState(&a, now); stuck {
 			a.Stuck = true

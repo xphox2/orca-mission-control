@@ -120,3 +120,65 @@ func TestLocalModelIgnoresCaseAndHarness(t *testing.T) {
 		}
 	}
 }
+
+// Follow-up work is another job for the counter too, also when Orca cannot call
+// the worker live: whether an event or a row alone shows it, and while Orca goes
+// on naming the end of the job before.
+func TestFinishedCounterWithFollowUpWork(t *testing.T) {
+	for _, withEvent := range []bool{true, false} {
+		s := testStore()
+		startLocal(s, t0, "w1")
+		over, again := orcaRow("w1", "succeeded", "unverifiable"), t0.Add(2*time.Minute)
+		applyRows(s, t0, orcaRow("w1", "ready", "live"))
+		applyRows(s, t0.Add(time.Minute), over)
+		wantFinished(t, s, t0.Add(time.Minute), 1, 0)
+
+		if withEvent {
+			applyEvents(s, again, stateEvent("again", "w1", model.EvAgentStart, "", again))
+			applyRows(s, again.Add(time.Second), over) // the end of the first job
+			wantFinished(t, s, again.Add(time.Second), 1, 0)
+		}
+		applyRows(s, again.Add(5*time.Second), orcaRow("w1", "ready", "unverifiable"))
+		wantFinished(t, s, again.Add(5*time.Second), 1, 0)
+		applyRows(s, again.Add(time.Minute), over)
+		wantFinished(t, s, again.Add(time.Minute), 2, 0)
+
+		// That it is idle is no job, so the same end again is not counted.
+		idle := again.Add(time.Minute + 5*time.Second)
+		applyEvents(s, idle, stateEvent("idle", "w1", model.EvAgentState, model.StateIdle, idle))
+		applyRows(s, idle.Add(time.Second), over)
+		wantFinished(t, s, idle.Add(time.Second), 2, 0)
+	}
+}
+
+// A single listing without the worker does not mark its activity as old when the
+// listing is one that counts, and a listing of another run in between neither
+// begins nor confirms that the worker is missing.
+func TestOnlyListingsOfTheSameRunConfirmAMissingWorker(t *testing.T) {
+	s := testStore()
+	list := func(at time.Time, run string, rows ...model.OrcaWorker) model.Agent {
+		s.Apply(model.Patch{Source: "orca", Orca: append([]model.OrcaWorker{}, rows...), OrcaScope: "bound", OrcaScopeRun: run}, nil, 5*time.Second, at)
+		a, ok := findAgent(s.Snapshot(at), "w1")
+		if !ok {
+			t.Fatalf("at %s: w1 is gone", at)
+		}
+		return a
+	}
+	list(t0, "a", termRow("w1", "working", t0))
+	if a := list(t0.Add(5*time.Second), "b"); !a.ActivityOld || a.Liveness != "live" {
+		t.Errorf("a listing of another run: %+v, want live with old activity", a)
+	}
+	list(t0.Add(8*time.Second), "a", termRow("w1", "working", t0.Add(8*time.Second)))
+	if a := list(t0.Add(10*time.Second), "a"); a.ActivityOld || a.Liveness != "live" {
+		t.Errorf("the first listing without it: %+v, want no change", a)
+	}
+	if a := list(t0.Add(15*time.Second), "b"); a.Liveness != "live" {
+		t.Errorf("a listing of another run confirmed it: %+v", a)
+	}
+	if a := list(t0.Add(20*time.Second), "a"); a.ActivityOld || a.Liveness != "" {
+		t.Errorf("the second listing without it: %+v, want missing", a)
+	}
+	if a := list(t0.Add(3*time.Minute), "a"); a.StuckReason != "no longer listed by Orca" {
+		t.Errorf("after three minutes: stuck = %q", a.StuckReason)
+	}
+}

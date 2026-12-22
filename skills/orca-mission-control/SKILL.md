@@ -77,7 +77,7 @@ scripts/mc-stuck.sh   # in the Orca Mission Control checkout; set MC_REPO to the
 ## Reading the Floor
 
 - Finished and failed workers leave the Office and Org views after 30 seconds; the feed keeps their line. An empty desk is not a lost worker; one that gets follow-up work comes back with its role and title.
-- Workers marked `▲` and listed under **Needs help** do not clear by themselves. Act on the reason: answer the question or permission prompt, unblock it, or look at the terminal of one that is `silent`, `not started` or `stopped without reporting`. With `terminal no longer listed` the terminal is probably closed, or its agent never reported anything to Orca: check the work and dispatch it again if needed. `starting` is normal for the first 10 minutes.
+- Workers marked `▲` and listed under **Needs help** do not clear by themselves. Act on the reason: answer the question or permission prompt, unblock it, or look at the terminal of one that is `silent`, `not started` or `stopped without reporting`. With `terminal no longer listed` the terminal is probably closed, or its agent never reported anything to Orca: check the work and dispatch it again if needed. `no news` means that the dashboard could not tell anything for an hour: look at the worker yourself, it may still be at work. `starting` is normal for the first 10 minutes.
 - `asked for X, running Y` means that the worker does not run on the model it was dispatched with.
 
 ## Local Compute

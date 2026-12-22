@@ -34,7 +34,7 @@ import (
 	"github.com/xphox2/orca-mission-control/web"
 )
 
-const Version = "0.3.3"
+const Version = "0.3.4"
 
 // command is one word of the command line. The tables of them (commands,
 // lockCommands, skillsCommands) are what the program has; the tests read them.

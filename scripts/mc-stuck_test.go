@@ -21,6 +21,12 @@ type stuckSnapshot struct {
 	GeneratedAt time.Time        `json:"generatedAt"`
 	Agents      []stuckAgent     `json:"agents"`
 	Attention   []stuckAttention `json:"attention"`
+	Sources     []stuckSource    `json:"sources"`
+}
+
+type stuckSource struct {
+	Name string `json:"name"`
+	Note string `json:"note,omitempty"`
 }
 
 type stuckAgent struct {
@@ -294,6 +300,20 @@ func TestStuckScriptWarnsWhenTheActivityIsNotKnown(t *testing.T) {
 	res := stuckRun(t, "MC_ADDR="+addr, "MC_DATA="+t.TempDir())
 	if res.code != 0 || res.stdout != "" || res.stderr != "mc-stuck: source orca stale\nmc-stuck: no news of who is at work\n" {
 		t.Errorf("both late: exit %d, stdout %q, stderr %q; want 0 and two warnings", res.code, res.stdout, res.stderr)
+	}
+}
+
+// The page says at the source when the list of workers does not cover every run.
+func TestStuckScriptWarnsWhenTheListIsOfOneRun(t *testing.T) {
+	for note, want := range map[string]string{
+		"":             "",
+		"one run only": "mc-stuck: the list of workers: one run only; stuck workers of other runs may be missing\n",
+	} {
+		addr := stuckServe(t, stuckSnapshot{GeneratedAt: time.Now().UTC(), Sources: []stuckSource{{"orca", note}, {"git", "something else"}}})
+		res := stuckRun(t, "MC_ADDR="+addr, "MC_DATA="+t.TempDir())
+		if res.code != 0 || res.stdout != "" || res.stderr != want {
+			t.Errorf("note %q: exit %d, stdout %q, stderr %q; want 0 and %q", note, res.code, res.stdout, res.stderr, want)
+		}
 	}
 }
 

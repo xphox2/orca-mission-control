@@ -288,6 +288,10 @@ type SpendRow struct {
 
 // ---- Collector contract -----------------------------------------------------
 
+// OrcaScopeMixed is the scope of a worker list whose pages name different ones.
+// Such a list does not show that a worker is missing.
+const OrcaScopeMixed = "mixed"
+
 // Patch is what one collector run produces. A collector fills only the
 // fields it owns and leaves the rest nil or zero; the store merges patches.
 type Patch struct {
@@ -296,8 +300,10 @@ type Patch struct {
 	Orca    []OrcaWorker // full current list (orca collector)
 	OrcaAll bool         // the list covers every run, so a worker missing from it is gone
 	// OrcaScope is the scope Orca names for the list: "all", or "flag" or
-	// "bound" for one run only; empty when it names none.
-	OrcaScope string
+	// "bound" for one run only; empty when it names none, and OrcaScopeMixed
+	// when its pages do not agree. OrcaScopeRun is that one run, if named.
+	OrcaScope    string
+	OrcaScopeRun string
 	// OrcaActivityError says why the terminal activity could not be read;
 	// the rows have ActivityRead false then.
 	OrcaActivityError string

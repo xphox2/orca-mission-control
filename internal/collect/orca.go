@@ -146,7 +146,7 @@ func (o *Orca) Collect(ctx context.Context) (model.Patch, error) {
 	}
 	patch.Orca = rows
 	patch.OrcaAll = list.all
-	patch.OrcaScope = list.scope
+	patch.OrcaScope, patch.OrcaScopeRun = list.scope.Source, list.scope.Run
 	return patch, listErr
 }
 
@@ -277,9 +277,15 @@ func (l *extraListing) answer() (r extraReply, ok bool) {
 // workerList is what the pages of the worker listing said.
 type workerList struct {
 	workers []model.OrcaWorker
-	pages   int    // pages read
-	all     bool   // the listing covers the workers of every run
-	scope   string // what Orca says that it lists
+	pages   int       // pages read
+	all     bool      // every page covers the workers of every run
+	scope   orcaScope // what Orca says that it lists, on all pages together
+}
+
+// orcaScope is what Orca says that a page of the worker listing covers.
+type orcaScope struct {
+	Source string `json:"source"` // flag or bound for one run, all for every run
+	Run    string `json:"run"`    // that one run
 }
 
 // listWorkers reads the worker listing page by page until Orca names no next
@@ -300,13 +306,18 @@ func (o *Orca) listWorkers(ctx context.Context) (list workerList, err error) {
 			}
 			return list, fmt.Errorf("orca worker-list: %w", err)
 		}
+		if page.scope.Source == "" && o.cfg.OrcaRun != "" {
+			page.scope = orcaScope{Source: "flag", Run: o.cfg.OrcaRun}
+		}
+		// The list is only as wide as its narrowest page.
+		if list.pages == 0 {
+			list.scope = page.scope
+		} else if list.scope != page.scope {
+			list.scope = orcaScope{Source: model.OrcaScopeMixed}
+		}
+		list.all = list.scope.Source == "all" && o.cfg.OrcaRun == ""
 		list.workers = append(list.workers, page.workers...)
 		list.pages++
-		list.scope = page.scope
-		if list.scope == "" && o.cfg.OrcaRun != "" {
-			list.scope = "flag"
-		}
-		list.all = page.scope == "all" && o.cfg.OrcaRun == ""
 		next := page.next
 		if next == "" {
 			return list, nil
@@ -324,7 +335,7 @@ func (o *Orca) listWorkers(ctx context.Context) (list workerList, err error) {
 type workerPage struct {
 	workers []model.OrcaWorker
 	next    string // the cursor of the next page, empty on the last one
-	scope   string // flag or bound for one run, all for every run
+	scope   orcaScope
 }
 
 // workerPage reads one page of the worker listing.
@@ -416,14 +427,12 @@ func parseOrcaWorkers(raw []byte) (workerPage, error) {
 	var payload struct {
 		Workers    []model.OrcaWorker `json:"workers"`
 		NextCursor string             `json:"nextCursor"`
-		Scope      struct {
-			Source string `json:"source"` // flag, bound or all
-		} `json:"scope"`
+		Scope      orcaScope          `json:"scope"`
 	}
 	if err := json.Unmarshal(result, &payload); err != nil {
 		return workerPage{}, fmt.Errorf("unparsable workers: %w", err)
 	}
-	return workerPage{payload.Workers, payload.NextCursor, payload.Scope.Source}, nil
+	return workerPage{payload.Workers, payload.NextCursor, payload.Scope}, nil
 }
 
 // parseOrcaTitles reads the task titles of `orca orchestration task-list

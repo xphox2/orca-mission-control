@@ -13,8 +13,10 @@
 #
 # A warning on stderr says when the dashboard has had no news from Orca for a
 # while, of the workers or of their terminals: somebody stuck may then be missing
-# from the list. There is one line for the workers and one for their terminals, so
-# there can be two. Other sources that are late (git, the tracker) are not mentioned.
+# from the list. There is one line for the workers and one for their terminals.
+# Other sources that are late (git, the tracker) are not mentioned. One more line
+# says when the list of workers does not cover every run: the workers of other
+# runs are not seen then.
 #
 # Run it from inside the project directory (or pass MC_REPO). The address is
 # found as mc-daemon.sh finds it:
@@ -103,6 +105,10 @@ for att in snap.get("attention") or []:
             since_by_id[att["ref"]] = ts
     if isinstance(att, dict) and att.get("kind") == "stale" and att.get("ref") in ("orca", "orca-activity"):
         sys.stderr.write("mc-stuck: " + clean(att.get("text")) + "\n")
+
+for src in snap.get("sources") or []:
+    if isinstance(src, dict) and src.get("name") == "orca" and src.get("note"):
+        sys.stderr.write("mc-stuck: the list of workers: " + clean(src.get("note")) + "; stuck workers of other runs may be missing\n")
 
 rows = []
 for a in snap.get("agents") or []:

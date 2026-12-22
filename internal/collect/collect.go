@@ -3,8 +3,11 @@
 package collect
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os/exec"
 	"time"
 
@@ -12,8 +15,9 @@ import (
 )
 
 // Collector gathers one kind of data. Collect is called every Interval by the
-// server; it must return within the context deadline and must never change
-// anything outside the process (read-only commands and file reads only).
+// server; it must return within the context deadline, or at most pipeDelay after
+// it when a command had to be ended there, and must never change anything
+// outside the process (read-only commands and file reads only).
 type Collector interface {
 	Name() string
 	Interval() time.Duration
@@ -36,15 +40,26 @@ const pipeDelay = time.Second
 
 // output runs a command and returns its standard output. A child process that
 // the command leaves behind may hold the output open for ever; it is closed
-// after pipeDelay, so that the command ends at its deadline all the same. What a
-// command wrote before it ended well is its answer, child or not.
+// after pipeDelay, so that the command ends soon after its deadline all the same.
+// What a command wrote before it ended well is its answer, child or not, unless
+// it is JSON that breaks off: then the child was still writing it.
 func output(cmd *exec.Cmd) ([]byte, error) {
 	cmd.WaitDelay = pipeDelay
 	out, err := cmd.Output()
 	if errors.Is(err, exec.ErrWaitDelay) {
+		if breaksOff(out) {
+			return out, fmt.Errorf("the output was cut short: %w", err)
+		}
 		err = nil
 	}
 	return out, err
+}
+
+// breaksOff reports whether output is JSON that stops in the middle of a line. Of
+// plain text nobody can tell: a whole answer may lack its last newline as well.
+func breaksOff(out []byte) bool {
+	isJSON := bytes.HasPrefix(out, []byte("{")) || bytes.HasPrefix(out, []byte("["))
+	return isJSON && !bytes.HasSuffix(out, []byte("\n")) && !json.Valid(out)
 }
 
 // ExecRunnerInDir is the Runner used in production for the commands that must

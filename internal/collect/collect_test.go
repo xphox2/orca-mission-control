@@ -2,6 +2,7 @@ package collect
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"testing"
 	"time"
@@ -37,5 +38,29 @@ func TestRunnersDoNotWaitForAChildLeftBehind(t *testing.T) {
 				t.Errorf("answered after %s", took)
 			}
 		})
+	}
+}
+
+// An answer that a child was still writing when its time was over is no answer.
+// Plain text without a last newline may be whole, so it is taken.
+func TestOutputThatBreaksOffIsAnError(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	for _, tt := range []struct {
+		out string
+		cut bool
+	}{
+		{"model: coder-32b", false},
+		{`[{"number":8},`, true},
+		{`{"ok":true,"result":{"workers":[`, true},
+		{`{"ok":true}`, false},
+		{"model: coder-32b\n", false},
+		{"", false},
+	} {
+		out, err := ExecRunner(context.Background(), "sh", "-c", `printf %s "$1"; sleep 4 &`, "sh", tt.out)
+		if string(out) != tt.out || errors.Is(err, exec.ErrWaitDelay) != tt.cut || (err != nil) != tt.cut {
+			t.Errorf("%q: output = %q, err = %v; want an error: %v", tt.out, out, err, tt.cut)
+		}
 	}
 }

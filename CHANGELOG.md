@@ -2,6 +2,30 @@
 
 This repository starts with version 0.3.3. The entries below it describe the versions before, whose source is not in the history here; they are kept because they explain how the program behaves. "Before 0.3.1" and the like matter only if you still have a copy of such a version.
 
+## 0.3.4 — 2026-12-22
+
+No worker stays on screen unnoticed, and follow-up work counts as a new job.
+
+### Stuck workers
+
+- New reason "no news for 1h 5m": nothing new from or about the worker for an hour, and no other reason can be told, for example because it has no terminal or its activity cannot be read. Such a worker used to stay on screen for ever as if all were well. It may still be at work, so look before you stop it. While Orca cannot list any workers, no time counts.
+- A worker that Orca cannot call live is now also reported when it stops without reporting or goes silent.
+- An agent that called itself idle, but whose terminal hangs at work, is reported as silent.
+- Follow-up work on a finished worker is a new job, also when Orca cannot call the worker live or only an event shows it. The stuck rules hold for it, and the same outcome as before ends it. Such a worker used to stay on screen as working and keep its compute slot. The counter of finished jobs counts both jobs.
+- A finished worker that reports `idle` leaves the screen like any other.
+
+### Lists that do not cover every run
+
+- Orca's list of workers counts as covering every run only when all of its pages say so. When they do not agree, the `orca` source says "not every run". The note stays while the list cannot be read in full.
+- A list that is narrower than the one before no longer makes the workers of other runs look gone; their activity is marked "(last known)". A list of one run still shows that a worker of that run is missing, if Orca names the run.
+- When the list becomes wider, old failures that it shows for the first time are not announced as new.
+- `scripts/mc-stuck.sh` warns on stderr when the list does not cover every run. Its exit codes are the same.
+
+### Other
+
+- An agent that is not an Orca worker, such as the lead, shows the time of its last event instead of "activity unknown".
+- When a command leaves a child process behind and its JSON output breaks off in the middle of a line, that is an error of the source and not an answer. Plain text is taken as it is.
+
 ## 0.3.3 — 2026-12-21
 
 A compute panel that assumes nothing about your hardware, and a plain word about the program it can run.

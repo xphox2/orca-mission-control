@@ -1135,5 +1135,51 @@ func TestOrcaCollectNamesTheScope(t *testing.T) {
 		if err != nil || patch.OrcaScope != tt.want || patch.OrcaAll != (tt.want == "all") {
 			t.Errorf("source %q, run %q: scope = %q, all = %v, err = %v", tt.source, tt.run, patch.OrcaScope, patch.OrcaAll, err)
 		}
+		// When Orca names no scope, the run is the one it was asked for.
+		if tt.source == "" && patch.OrcaScopeRun != tt.run {
+			t.Errorf("source %q, run %q: scope run = %q", tt.source, tt.run, patch.OrcaScopeRun)
+		}
+	}
+}
+
+// A listing covers what all of its pages cover, not what the last one does.
+func TestOrcaCollectTakesTheScopeOfAllPages(t *testing.T) {
+	const all, runA, runB, none = `{"source":"all"}`, `{"source":"bound","run":"a"}`, `{"source":"bound","run":"b"}`, `{}`
+	for _, tt := range []struct {
+		pages []string
+		want  string
+		run   string
+	}{
+		{[]string{all, all, all}, "all", ""},
+		{[]string{runA, runA}, "bound", "a"},
+		{[]string{all, runA}, "mixed", ""},
+		{[]string{runA, all}, "mixed", ""},
+		{[]string{all, runA, all}, "mixed", ""},
+		{[]string{none, all}, "mixed", ""},
+		{[]string{runA, runB}, "mixed", ""},
+	} {
+		run := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			switch args[1] {
+			case "ps":
+				return []byte(orcaEmptyPsJSON), nil
+			case "task-list":
+				return []byte(orcaTaskListJSON), nil
+			}
+			page := 0
+			if args[len(args)-2] == "--cursor" {
+				if _, err := fmt.Sscanf(args[len(args)-1], "page-%d", &page); err != nil {
+					return nil, err
+				}
+			}
+			next := ""
+			if page+1 < len(tt.pages) {
+				next = fmt.Sprintf("page-%d", page+1)
+			}
+			return []byte(fmt.Sprintf(`{"ok":true,"result":{"scope":%s,"workers":[],"nextCursor":%q}}`, tt.pages[page], next)), nil
+		}
+		patch, err := NewOrca(Config{Run: run}).Collect(context.Background())
+		if err != nil || patch.OrcaScope != tt.want || patch.OrcaScopeRun != tt.run || patch.OrcaAll != (tt.want == "all") {
+			t.Errorf("pages %v: scope = %q %q, all = %v, err = %v; want %q %q", tt.pages, patch.OrcaScope, patch.OrcaScopeRun, patch.OrcaAll, err, tt.want, tt.run)
+		}
 	}
 }

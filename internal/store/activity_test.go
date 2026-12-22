@@ -625,3 +625,470 @@ func TestOneRunOnlyIsSaidAtTheSource(t *testing.T) {
 		}
 	}
 }
+
+// An agent that is not an Orca worker, such as the lead's own session, has no
+// terminal Orca could report on: its last event is its last activity, so the
+// pages do not call its activity unknown.
+func TestAgentOutsideOrcaShowsItsLastEventAsActivity(t *testing.T) {
+	s := testStore()
+	applyEvents(s, t0, startEvent("start-lead", "lead", "executive", "some-model", "", "leading", t0))
+	applyEvents(s, t0.Add(3*mins), stateEvent("lead-2", "lead", "agent.state", "working", t0.Add(3*mins)))
+	a, ok := findAgent(s.Snapshot(t0.Add(4*mins)), "lead")
+	if !ok {
+		t.Fatal("agent lead missing")
+	}
+	if !a.LastActivity.Equal(t0.Add(3 * mins)) {
+		t.Errorf("last activity = %v, want the time of its last event %v", a.LastActivity, t0.Add(3*mins))
+	}
+	if a.Stuck {
+		t.Errorf("an agent outside Orca must not be called stuck: %q", a.StuckReason)
+	}
+}
+
+// A worker that Orca cannot call live is found by every rule, like a live one,
+// with and without events of its own, and stays on screen until then.
+func TestStuckRulesDoNotNeedALiveWorker(t *testing.T) {
+	with := func(row model.OrcaWorker, change func(*model.OrcaWorker)) model.OrcaWorker {
+		change(&row)
+		return row
+	}
+	busy := termRow("w1", "working", t0.Add(mins))
+	ended := with(termRow("w1", "done", t0.Add(2*mins)), func(r *model.OrcaWorker) { r.TurnSeen = true })
+	gone := orcaRow("w1", "ready", "live")
+	gone.ActivityRead = true
+	for _, tt := range []struct {
+		want  string
+		first model.OrcaWorker // at one minute
+		then  model.OrcaWorker // from two minutes on
+		after time.Duration    // stuck by then, and not a minute and a half before
+	}{
+		{"waiting for permission", busy, with(busy, func(r *model.OrcaWorker) { r.WaitingForPermission = true }), 2 * mins},
+		{"waiting for an answer", busy, with(busy, func(r *model.OrcaWorker) { r.Attention = []string{"input"} }), 2 * mins},
+		{"terminal no longer listed", busy, gone, 13 * mins},
+		{"not started", termRow("w1", "done", t0), termRow("w1", "done", t0), 11*mins + 30*time.Second},
+		{"stopped without reporting", busy, ended, 5 * mins},
+		{"silent for", busy, busy, 12 * mins},
+	} {
+		for _, liveness := range []string{"live", "unverifiable", ""} {
+			for _, events := range []bool{true, false} {
+				s := testStore()
+				if events {
+					startLocal(s, t0, "w1")
+				}
+				tt.first.Liveness, tt.then.Liveness = liveness, liveness
+				applyRows(s, t0.Add(mins), tt.first)
+				for at := 2 * mins; at <= tt.after; at += 30 * time.Second {
+					applyRows(s, t0.Add(at), tt.then)
+					got := stuckAt(s, "w1", t0.Add(at))
+					if at <= tt.after-90*time.Second && got != "" {
+						t.Errorf("%s, liveness %q, events %v: stuck = %q already at %s", tt.want, liveness, events, got, at)
+					}
+				}
+				if got := stuckAt(s, "w1", t0.Add(tt.after)); !strings.HasPrefix(got, tt.want) {
+					t.Errorf("%s, liveness %q, events %v: stuck = %q", tt.want, liveness, events, got)
+				}
+			}
+		}
+	}
+}
+
+// Orca has the worker and does not say that it is over, so it stays on screen
+// however long it works, and is found when it stops. One that had left, because
+// only its events were known, comes back with its row.
+func TestWorkerThatOrcaCannotCallLiveStaysOnScreen(t *testing.T) {
+	at := func(state string, now time.Time) model.OrcaWorker {
+		row := termRow("w1", state, now)
+		row.Liveness = "unverifiable"
+		return row
+	}
+	for _, left := range []bool{false, true} {
+		s, now := testStore(), t0
+		if left {
+			applyEvents(s, now, stateEvent("i", "w1", model.EvAgentState, model.StateIdle, now))
+			now = now.Add(40 * mins)
+			wantGone(t, s, now, "w1")
+		}
+		for end := now.Add(40 * mins); now.Before(end); now = now.Add(mins) {
+			applyRows(s, now, at("working", now))
+			if a, ok := findAgent(s.Snapshot(now), "w1"); !ok || a.Stuck {
+				t.Fatalf("left=%v: at %s: %+v (ok=%v), want shown and not stuck", left, now, a, ok)
+			}
+		}
+		stopped := at("done", now)
+		applyRows(s, now, stopped)
+		applyRows(s, now.Add(3*mins), stopped)
+		if got := stuckAt(s, "w1", now.Add(3*mins)); got != "stopped without reporting" {
+			t.Errorf("left=%v: stuck = %q", left, got)
+		}
+	}
+}
+
+// Every poll finds the terminal missing again. That is no news: else the page
+// would be drawn again every five seconds.
+func TestUnchangedMissingTerminalIsNoNews(t *testing.T) {
+	s := testStore()
+	startLocal(s, t0, "w1")
+	missing := orcaRow("w1", "ready", "live")
+	missing.ActivityRead = true
+	applyRows(s, t0.Add(mins), missing)
+	if applyRows(s, t0.Add(mins+5*time.Second), missing) {
+		t.Error("an unchanged row with a missing terminal is reported as a change")
+	}
+}
+
+// A listing shows that a worker is gone when it covers every run, or the same one
+// as the listing that had the worker. Any other says nothing about it: what is
+// known of the worker is old, and nobody is stuck for not being in it.
+func TestOnlyAListingOfTheSameScopeShowsAWorkerMissing(t *testing.T) {
+	type scope struct{ source, run string }
+	all, runA, runB, mixed := scope{"all", ""}, scope{"bound", "a"}, scope{"bound", "b"}, scope{model.OrcaScopeMixed, ""}
+	flagA, flagNone, boundNone := scope{"flag", "a"}, scope{"flag", ""}, scope{"bound", ""} // the last two do not say which run
+	for _, tt := range []struct {
+		had, lacks scope
+		gone       bool
+	}{
+		{all, all, true}, {runA, all, true}, {runA, runA, true},
+		{all, mixed, false}, {all, runA, false}, {runA, runB, false}, {runA, mixed, false}, {mixed, mixed, false},
+		{flagA, runA, true}, {flagA, runB, false}, {flagNone, boundNone, false}, {boundNone, boundNone, false}, {boundNone, all, true},
+	} {
+		s := testStore()
+		startLocal(s, t0, "ctx_1")
+		list := func(at time.Time, sc scope, rows ...model.OrcaWorker) {
+			s.Apply(model.Patch{Source: "orca", Orca: append([]model.OrcaWorker{}, rows...),
+				OrcaAll: sc == all, OrcaScope: sc.source, OrcaScopeRun: sc.run}, nil, 5*time.Second, at)
+		}
+		list(t0.Add(mins), tt.had, termRow("ctx_1", "working", t0.Add(mins)))
+		end := t0.Add(20 * mins)
+		for at := t0.Add(2 * mins); !at.After(end); at = at.Add(mins) {
+			list(at, tt.lacks)
+		}
+		want := ""
+		if tt.gone {
+			want = "no longer listed by Orca"
+		}
+		a, ok := findAgent(s.Snapshot(end), "ctx_1")
+		if !ok || a.StuckReason != want || a.ActivityOld == tt.gone {
+			t.Errorf("had %v, lacks %v: stuck = %q, old = %v (ok=%v); want %q", tt.had, tt.lacks, a.StuckReason, a.ActivityOld, ok, want)
+		}
+	}
+}
+
+// A listing that failed or was cut short does not take the note away; one that
+// was read to its end does.
+func TestScopeNoteStaysWhileTheListingFails(t *testing.T) {
+	s := testStore()
+	broken := errors.New("orca is not running")
+	for i, tt := range []struct {
+		scope string
+		rows  []model.OrcaWorker
+		err   error
+		want  string
+	}{
+		{"all", nil, broken, ""},
+		{"bound", []model.OrcaWorker{}, nil, "one run only"},
+		{"", nil, broken, "one run only"},
+		{"all", []model.OrcaWorker{}, broken, "one run only"},
+		{model.OrcaScopeMixed, []model.OrcaWorker{}, broken, "not every run"},
+		{"of a newer Orca", []model.OrcaWorker{}, nil, "not every run"},
+		{"all", []model.OrcaWorker{}, nil, ""},
+	} {
+		at := t0.Add(time.Duration(i) * time.Second)
+		s.Apply(model.Patch{Source: "orca", Orca: tt.rows, OrcaAll: tt.scope == "all", OrcaScope: tt.scope}, tt.err, 5*time.Second, at)
+		if got := s.Snapshot(at).Sources[0].Note; got != tt.want {
+			t.Errorf("step %d, scope %q, err %v: note = %q, want %q", i, tt.scope, tt.err, got, tt.want)
+		}
+	}
+}
+
+// Follow-up work for a finished worker that Orca cannot call live is a new job
+// like any other: every rule finds it, and the same end as before ends it. The
+// start event may come before Orca's first row, after it, or not at all.
+func TestFollowUpWorkOrcaCannotCallLive(t *testing.T) {
+	const again = 20 * mins // the second job begins
+	for _, over := range []string{"succeeded", "failed"} {
+		for _, liveness := range []string{"unverifiable", ""} {
+			for _, start := range []string{"event first", "row first", "no event"} {
+				for _, tt := range []struct {
+					want  string
+					work  func(at time.Duration) model.OrcaWorker // the row that long into the second job
+					found time.Duration                           // stuck by then, and not two minutes before
+				}{
+					{"waiting for permission", func(at time.Duration) model.OrcaWorker {
+						r := termRow("w1", "working", t0.Add(again+at))
+						r.WaitingForPermission = at >= 5*mins
+						return r
+					}, 5 * mins},
+					{"terminal no longer listed", func(at time.Duration) model.OrcaWorker {
+						r := orcaRow("w1", "ready", "")
+						r.ActivityRead = true
+						return r
+					}, 12 * mins},
+					{"not started", func(time.Duration) model.OrcaWorker { return termRow("w1", "done", t0.Add(4*mins)) }, 12 * mins},
+					{"stopped without reporting", func(at time.Duration) model.OrcaWorker {
+						if at < 3*mins {
+							return termRow("w1", "working", t0.Add(again+at))
+						}
+						return termRow("w1", "done", t0.Add(again+3*mins))
+					}, 6 * mins},
+					{"silent for", func(at time.Duration) model.OrcaWorker {
+						return termRow("w1", "working", t0.Add(again+min(at, 2*mins)))
+					}, 13 * mins},
+				} {
+					t.Run(over+"/"+liveness+"/"+start+"/"+tt.want, func(t *testing.T) {
+						row := func(at time.Duration) model.OrcaWorker {
+							r := tt.work(at)
+							r.Liveness = liveness
+							return r
+						}
+						s := testStore()
+						startLocal(s, t0, "w1")
+						applyRows(s, t0.Add(mins), termRow("w1", "working", t0.Add(mins)))
+						first := termRow("w1", "done", t0.Add(4*mins))
+						first.State = over
+						applyRows(s, t0.Add(4*mins), first)
+						wantGone(t, s, t0.Add(again-mins), "w1")
+
+						if start == "row first" {
+							applyRows(s, t0.Add(again-time.Second), row(0))
+						}
+						if start != "no event" {
+							applyEvents(s, t0.Add(again), stateEvent("again", "w1", model.EvAgentStart, "", t0.Add(again)))
+							wantSlots(t, s, t0.Add(again), 1)
+						}
+						if start == "event first" {
+							// Orca does not know yet: that is the end of the first job.
+							applyRows(s, t0.Add(again+time.Second), first)
+							wantState(t, s, t0.Add(again+time.Second), "w1", model.StateWorking)
+						}
+						for at := 5 * time.Second; at <= tt.found; at += 5 * time.Second {
+							applyRows(s, t0.Add(again+at), row(at))
+							if got := stuckAt(s, "w1", t0.Add(again+at)); at <= tt.found-2*mins && got != "" {
+								t.Fatalf("%s into the second job: stuck = %q", at, got)
+							}
+						}
+						now := t0.Add(again + tt.found)
+						if got := stuckAt(s, "w1", now); !strings.HasPrefix(got, tt.want) {
+							t.Errorf("stuck = %q", got)
+						}
+
+						now = now.Add(5 * time.Second)
+						second := row(tt.found)
+						second.State = over
+						applyRows(s, now, second)
+						if a, ok := findAgent(s.Snapshot(now), "w1"); !ok || !isFinished(a.State) || a.Stuck {
+							t.Errorf("over again: %+v (ok=%v), want finished and not stuck", a, ok)
+						}
+						wantSlots(t, s, now, 0)
+						if got := doneLines(s.Snapshot(now), "w1"); len(got) != 2 {
+							t.Errorf("%d completion lines, want one for each job", len(got))
+						}
+						wantGone(t, s, now.Add(31*time.Second), "w1")
+					})
+				}
+			}
+		}
+	}
+}
+
+// The terminal of a finished worker may be gone when its next job begins: that
+// Orca's state goes from over to not over is enough. After an exit alone it is
+// not: that Orca cannot tell any more whether the worker is there is no new job.
+func TestUnknownLivenessAfterAnExit(t *testing.T) {
+	for _, later := range []time.Duration{5 * time.Second, 2 * mins} { // on screen, and cleared
+		for _, firstSeen := range []bool{true, false} {
+			s := testStore()
+			if !firstSeen {
+				applyRows(s, t0, orcaRow("w1", "ready", "live"))
+			}
+			applyRows(s, t0.Add(mins), orcaRow("w1", "succeeded", "exited"))
+			now := t0.Add(mins + later)
+			s.Snapshot(now)
+			applyRows(s, now, orcaRow("w1", "succeeded", "exited"))
+			applyRows(s, now.Add(time.Second), orcaRow("w1", "ready", "unverifiable"))
+			wantState(t, s, now.Add(time.Second), "w1", "")
+		}
+
+		s := testStore()
+		startLocal(s, t0, "w1")
+		applyRows(s, t0.Add(mins), orcaRow("w1", "ready", "live"))
+		applyRows(s, t0.Add(2*mins), orcaRow("w1", "ready", "exited"))
+		now := t0.Add(2*mins + later)
+		s.Snapshot(now)
+		applyRows(s, now, orcaRow("w1", "ready", "unverifiable"))
+		if a, ok := findAgent(s.Snapshot(now), "w1"); ok && a.State != model.StateFailed {
+			t.Errorf("%s after the exit: state = %q", later, a.State)
+		}
+		wantGone(t, s, now.Add(mins), "w1")
+	}
+}
+
+// A finished worker that says it is idle has no new job: it leaves like any other.
+func TestIdleReportAfterTheEndIsNoJob(t *testing.T) {
+	s := testStore()
+	startLocal(s, t0, "w1")
+	over := orcaRow("w1", "succeeded", "live")
+	applyRows(s, t0.Add(mins), over)
+	now := t0.Add(mins + 5*time.Second)
+	applyEvents(s, now, stateEvent("i", "w1", model.EvAgentState, model.StateIdle, now))
+	applyRows(s, now, over)
+	wantGone(t, s, now.Add(mins), "w1")
+}
+
+// Whatever is known of an unfinished worker, or not known, some rule finds it: no
+// worker stays on screen for ever as if all were well.
+func TestEveryUnfinishedWorkerIsFoundInTheEnd(t *testing.T) {
+	noTerminal := orcaRow("ctx_1", "start_unknown", "unverifiable")
+	unread := orcaRow("ctx_1", "ready", "unverifiable")
+	unread.Terminal = "term_1"
+	timeless := orcaRow("ctx_1", "ready", "live")
+	timeless.ActivityRead, timeless.TerminalListed, timeless.AgentState = true, true, "working"
+	all := model.Patch{Source: "orca", OrcaAll: true, OrcaScope: "all"}
+	with := func(p model.Patch, rows ...model.OrcaWorker) model.Patch {
+		p.Orca = append([]model.OrcaWorker{}, rows...)
+		return p
+	}
+	busy := termRow("ctx_1", "working", t0)
+	psFails := with(all, orcaRow("ctx_1", "ready", "live"))
+	psFails.OrcaActivityError = "no answer"
+	for name, tt := range map[string]struct {
+		first, then model.Patch
+		err         error
+	}{
+		"no terminal":                 {with(all, noTerminal), with(all, noTerminal), nil},
+		"terminal never read":         {with(all, unread), with(all, unread), nil},
+		"at work without a time":      {with(all, timeless), with(all, timeless), nil},
+		"activity fails from now on":  {with(all, busy), psFails, nil},
+		"in no listing any more":      {with(all, busy), with(model.Patch{Source: "orca", OrcaScope: "bound", OrcaScopeRun: "b"}), nil},
+		"on a page that always fails": {with(all, busy), with(all), errors.New("page 2: timeout")},
+	} {
+		for _, events := range []bool{true, false} {
+			s := testStore()
+			if events {
+				startLocal(s, t0, "ctx_1")
+			}
+			s.Apply(tt.first, nil, 5*time.Second, t0)
+			for at := mins; at <= 62*mins; at += mins {
+				s.Apply(tt.then, tt.err, 5*time.Second, t0.Add(at))
+				a, ok := findAgent(s.Snapshot(t0.Add(at)), "ctx_1")
+				if !ok || (at <= 60*mins && a.Stuck) {
+					t.Fatalf("%s, events %v: at %s: stuck = %q (ok=%v), want shown and not stuck yet", name, events, at, a.StuckReason, ok)
+				}
+			}
+			if got := stuckAt(s, "ctx_1", t0.Add(62*mins)); got != "no news for 1h 2m" {
+				t.Errorf("%s, events %v: stuck = %q", name, events, got)
+			}
+		}
+	}
+
+	// News starts the hour again, and no time counts while Orca lists nobody.
+	s := testStore()
+	s.Apply(with(all, timeless), nil, 5*time.Second, t0)
+	changed := timeless
+	changed.LastActivity = t0.Add(50 * mins)
+	s.Apply(with(all, changed), nil, 5*time.Second, t0.Add(50*mins))
+	s.Apply(with(all, timeless), nil, 5*time.Second, t0.Add(51*mins))
+	s.Apply(with(all, timeless), nil, 5*time.Second, t0.Add(110*mins))
+	s.Apply(model.Patch{Source: "orca"}, errors.New("orca is not running"), 5*time.Second, t0.Add(10*time.Hour))
+	if got := stuckAt(s, "ctx_1", t0.Add(10*time.Hour)); got != "" {
+		t.Errorf("heard of 59 minutes before the last listing: stuck = %q", got)
+	}
+}
+
+// An agent that called itself idle, and whose terminal is at work, can be silent.
+// One whose terminal says nothing is not called so.
+func TestIdleAgentAtWorkCanBeSilent(t *testing.T) {
+	for state, want := range map[string]string{"working": "silent for 11m", "": ""} {
+		s := testStore()
+		startLocal(s, t0, "w1")
+		applyRows(s, t0.Add(mins), termRow("w1", "working", t0.Add(mins)))
+		applyEvents(s, t0.Add(mins), stateEvent("i", "w1", model.EvAgentState, model.StateIdle, t0.Add(mins)))
+		row := termRow("w1", state, t0.Add(mins))
+		applyRows(s, t0.Add(10*mins), row)
+		if got := stuckAt(s, "w1", t0.Add(10*mins)); got != "" {
+			t.Errorf("terminal %q, after nine minutes: stuck = %q", state, got)
+		}
+		applyRows(s, t0.Add(12*mins), row)
+		if got := stuckAt(s, "w1", t0.Add(12*mins)); got != want {
+			t.Errorf("terminal %q, after eleven minutes: stuck = %q, want %q", state, got, want)
+		}
+	}
+}
+
+// What a listing says first about a worker is history, unless one that covered as
+// much came before. The end of a worker that was listed before is always news.
+func TestTheFirstListingOfEachScopeIsHistory(t *testing.T) {
+	all, runA := model.Patch{OrcaAll: true, OrcaScope: "all"}, model.Patch{OrcaScope: "bound", OrcaScopeRun: "a"}
+	mixed := model.Patch{OrcaScope: model.OrcaScopeMixed}
+	list := func(s *Store, p model.Patch, at time.Time, rows ...model.OrcaWorker) {
+		p.Source, p.Orca = "orca", append([]model.OrcaWorker{}, rows...)
+		s.Apply(p, nil, 5*time.Second, at)
+	}
+	now := t0.Add(5 * time.Second)
+	for _, tt := range []struct {
+		name          string
+		first, second model.Patch
+		news          bool
+	}{
+		{"all, all", all, all, true}, {"all, one run", all, runA, true}, {"one run, same run", runA, runA, true},
+		{"mixed, mixed", mixed, mixed, true}, {"one run, all", runA, all, false}, {"mixed, all", mixed, all, false},
+	} {
+		s := testStore()
+		list(s, tt.first, t0)
+		stopped := termRow("idle", "done", t0.Add(-5*mins))
+		stopped.TurnSeen = true
+		list(s, tt.second, now, orcaRow("bad", "failed", "exited"), stopped)
+		snap := s.Snapshot(now)
+		alarm := false
+		for _, att := range attentionOf(snap.Attention, "agent") {
+			alarm = alarm || att.Ref == "bad"
+		}
+		if lines := len(doneLines(snap, "bad")); alarm != tt.news || (lines == 1) != tt.news {
+			t.Errorf("%s: the failure: attention = %v, %d completion lines; want news = %v", tt.name, alarm, lines, tt.news)
+		}
+		if a, _ := findAgent(snap, "idle"); a.Starting != tt.news || a.Stuck == tt.news {
+			t.Errorf("%s: a worker that had stopped: starting = %v, stuck = %q", tt.name, a.Starting, a.StuckReason)
+		}
+
+		// Listed before, without a verdict: its end is news in any listing.
+		s = testStore()
+		list(s, tt.first, t0, orcaRow("w1", "ready", "unverifiable"))
+		list(s, tt.second, now, orcaRow("w1", "failed", "unverifiable"))
+		if got := doneLines(s.Snapshot(now), "w1"); len(got) != 1 {
+			t.Errorf("%s: %d completion lines of a worker listed before, want one", tt.name, len(got))
+		}
+	}
+}
+
+// An event alone begins the new job as well: Orca may go on naming the end of the
+// job before. The turn that job was in is no work on the new one, and its
+// completion line stays when the agent reports the end of the new one.
+func TestNewJobThatOnlyAnEventShows(t *testing.T) {
+	for _, typ := range []string{model.EvAgentStart, model.EvAgentState} {
+		s := testStore()
+		startLocal(s, t0, "w1")
+		applyRows(s, t0.Add(mins), termRow("w1", "working", t0.Add(mins)))
+		over := termRow("w1", "working", t0.Add(mins))
+		over.State = "succeeded"
+		applyRows(s, t0.Add(4*mins), over)
+
+		again := t0.Add(5 * mins)
+		applyEvents(s, again, stateEvent("again", "w1", typ, model.StateWorking, again))
+		over = termRow("w1", "done", again.Add(5*time.Second)) // the first job's turn ends late
+		over.State, over.TurnSeen = "succeeded", true
+		for at := 10 * time.Second; at <= 9*mins; at += 10 * time.Second {
+			applyRows(s, again.Add(at), over)
+			if got := stuckAt(s, "w1", again.Add(at)); got != "" {
+				t.Fatalf("%s: %s into the second job: stuck = %q", typ, at, got)
+			}
+		}
+		now := again.Add(11 * mins)
+		applyRows(s, now, over)
+		if got := stuckAt(s, "w1", now); got != "not started" {
+			t.Errorf("%s: eleven minutes into the second job: stuck = %q", typ, got)
+		}
+		applyEvents(s, now, stateEvent("own", "w1", model.EvAgentDone, model.StateDone, now))
+		if got := doneLines(s.Snapshot(now), "w1"); len(got) != 2 {
+			t.Errorf("%s: %d completion lines, want one for each job", typ, len(got))
+		}
+	}
+}
