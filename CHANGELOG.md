@@ -27,6 +27,10 @@ No worker stays on screen unnoticed, and follow-up work counts as a new job.
 - An agent that is not an Orca worker, such as the lead, shows the time of its last event instead of "activity unknown".
 - When a command leaves a child process behind and its JSON output breaks off in the middle of a line, that is an error of the source and not an answer. Plain text is taken as it is.
 
+### Known limit
+
+- Follow-up work on a finished worker is not seen when the worker ended by its own "done" report and Orca never named the task as over. Such a worker stays "done" and takes no compute slot until an event or a row of Orca's list shows it at work. This was so before 0.3.4 as well. Start a new worker for new work, and the dashboard is exact.
+
 ## 0.3.3 — 2026-12-21
 
 A compute panel that assumes nothing about your hardware, and a plain word about the program it can run.
